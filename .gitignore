@@ -24,6 +24,8 @@ app/game-folders.txt
 app/battery-games-off
 app/cpu-cap-lifted.txt
 app/squeezed.txt
+app/working.txt
+app/work-off
 app/toasts-off
 app/claude-on
 app/startup-off/

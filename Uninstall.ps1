@@ -14,7 +14,7 @@ if ((Test-Path -LiteralPath $cap) -and (Get-Content -LiteralPath $cap -Raw) -mat
   if ((powercfg /getactivescheme | Out-String).Contains($plan)) { powercfg /setactive $plan }
   if ($bad) { Write-Host 'The battery CPU cap could not be put back.' -ForegroundColor Yellow } else { Remove-Item -LiteralPath $cap }
 }
-foreach ($f in 'active.txt', 'current-game.txt', 'squeezed.txt') { if (Test-Path -LiteralPath "$app\$f") { Remove-Item -LiteralPath "$app\$f" } }
+foreach ($f in 'active.txt', 'current-game.txt', 'squeezed.txt', 'working.txt') { if (Test-Path -LiteralPath "$app\$f") { Remove-Item -LiteralPath "$app\$f" } }
 foreach ($d in 'Startup', 'Programs') { $l = Join-Path ([Environment]::GetFolderPath($d)) 'BladeTune.lnk'; if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l } }
 Write-Host 'BladeTune is stopped and no longer starts at sign-in. The performance mode stays as it is now; change it in Synapse if you like.'
 if (Get-ScheduledTask -TaskPath '\BladeTune\' -ErrorAction SilentlyContinue) { Write-Host 'The admin tasks are still there: see the top of this script for how to remove them.' -ForegroundColor Yellow }

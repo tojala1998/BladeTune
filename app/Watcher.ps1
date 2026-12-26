@@ -26,6 +26,10 @@
 #    fans, or the game's own mode if one runs. A game on the list gets its own mode on battery too, without max fans, and as far as
 #    the battery allows. An empty file named "battery-games-off" keeps every game on Silent instead (switch on the Battery page).
 #    The optional clock caps on battery come from setup\Setup-Battery-Caps-Admin.ps1. The CPU cap is lifted while a game runs.
+#  - Heavy work: with no game running, plugged in and on Balanced, a program that keeps the processor or the graphics at its power
+#    limit for 25 s gets more: that part goes to High (normal fans), and back after 2 quiet minutes. It goes by the load, not by the
+#    program. A mode picked by hand is never touched. Benchmarks get one fixed mode for the whole run (processor: Boost, graphics:
+#    Full; a line in the list wins). An empty file named "work-off" switches both off (Settings page).
 
 $ErrorActionPreference = 'Continue'
 $here    = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -41,6 +45,8 @@ $applyFlag = Join-Path $here 'apply-now'            # written by the selector: s
 $batteryOff = Join-Path $here 'battery-games-off'    # present = games stay on Silent on battery
 $folderFile = Join-Path $here 'game-folders.txt'     # where games are (Settings page); made from the list below the first time
 $liftFile  = Join-Path $here 'squeezed.txt'         # written by BladeTune while another program slows the game down: extra levels for now, never saved
+$workFile  = Join-Path $here 'working.txt'          # the extra levels for heavy work while they are on; read by BladeTune
+$workOff   = Join-Path $here 'work-off'             # present = no extra power for heavy work, no fixed mode for benchmarks
 $cpuCapFile = Join-Path $here 'cpu-cap-lifted.txt'   # the power plan and its battery CPU caps, while they are lifted for a game
 $gpuCapFlag = Join-Path $env:ProgramFiles 'BladeTune\live\gpu-capped.txt'   # written by the battery task while the GPU clock cap is on
 $PollSeconds    = 2     # one scan takes ~20 ms
@@ -64,7 +70,60 @@ $IgnoreRoots = @($SteamCommon | ForEach-Object { "${_}wallpaper_engine\"; "${_}S
 # Adobe creative apps (program names without .exe). Acrobat is deliberately not here.
 $CreativeNames = '^(Photoshop|Adobe Premiere Pro|Adobe Media Encoder|Illustrator|Dreamweaver|AfterFX|InDesign|Adobe Audition|Animate|Adobe Character Animator|Lightroom|Adobe Substance 3D .*)$'
 
+# Benchmarks: one fixed mode for the whole run, so scores can be compared. Processor benchmarks get Boost, all others Full.
+$CpuBenchmarks = '^(cinebench.*|geekbench.*|corona.*benchmark.*|y-cruncher.*)$'
+$Benchmarks    = '^(3dmark.*|pcmark.*|superposition.*|furmark.*|gravitymark.*|octanebench.*|vray-?benchmark.*|benchmark-launcher.*|.*kombustor.*|performancetest\d*)$'   # and everything in a "Unigine" folder
+
+# Heavy work: when does a part count as held back by its power limit, and when is it quiet again?
+$WorkCpuWatts    = if (($config.workCpuWatts -as [double]) -gt 0) { [double]$config.workCpuWatts } else { 46 }   # "workCpuWatts" in config.json. On the Blade 16 2023, Balanced holds the processor at about 47-56 W under load
+$WorkGpuRoom     = 8     # graphics within this many watts of the limit nvidia-smi reports
+$WorkCpuQuiet    = $WorkCpuWatts - 6    # below this = the processor's work is done
+$WorkGpuQuiet    = 90    # the same for the graphics
+$WorkUpSeconds   = 25
+$WorkDownSeconds = 120
+
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices;
+namespace BladeTuneWatcher { public static class Load {
+  [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int what, IntPtr buf, int size, out int need);
+  // the processor's power in watts, the average since the last call; -1 = not known
+  static PerformanceCounter pkg; static int misses;
+  public static double CpuWatts() {
+    if (misses >= 3 && ++misses % 300 != 0) return -1;      // no such reading on this PC: look again only now and then
+    try {
+      if (pkg != null) { double w = pkg.NextValue() / 1000.0; misses = 0; return w; }
+      foreach (string n in new PerformanceCounterCategory("Energy Meter").GetInstanceNames()) if (n.EndsWith("_PKG", StringComparison.OrdinalIgnoreCase)) { pkg = new PerformanceCounter("Energy Meter", "Power", n, true); pkg.NextValue(); return -1; }
+    } catch { pkg = null; }
+    misses++; return -1; }
+  // which program used the most processor time since Mark()
+  static Dictionary<int, long> marked = new Dictionary<int, long>(); static int size = 1 << 20;
+  static Dictionary<int, long> Times(Dictionary<int, string> names) {
+    Dictionary<int, long> r = new Dictionary<int, long>(); IntPtr b = IntPtr.Zero;
+    try { int need, e; do { b = Marshal.AllocHGlobal(size); e = NtQuerySystemInformation(5, b, size, out need); if (e == unchecked((int)0xC0000004)) { Marshal.FreeHGlobal(b); b = IntPtr.Zero; size = need + (1 << 18); } else if (e != 0) return r; } while (e != 0);
+      for (long p = b.ToInt64(); ; ) { IntPtr q = new IntPtr(p); int id = (int)Marshal.ReadInt64(q, 80), len = Marshal.ReadInt16(q, 56); IntPtr s = Marshal.ReadIntPtr(q, 64);
+        if (id != 0) { r[id] = Marshal.ReadInt64(q, 40) + Marshal.ReadInt64(q, 48); if (names != null) names[id] = s == IntPtr.Zero ? "System" : Marshal.PtrToStringUni(s, len / 2); }
+        int next = Marshal.ReadInt32(q, 0); if (next == 0) break; p += next; }
+    } finally { if (b != IntPtr.Zero) Marshal.FreeHGlobal(b); }
+    return r; }
+  public static void Mark() { try { marked = Times(null); } catch { } }
+  public static string Busiest() {
+    try { Dictionary<int, string> names = new Dictionary<int, string>(); Dictionary<string, long> by = new Dictionary<string, long>(); long all = 0, most = 0; string top = "";
+      foreach (KeyValuePair<int, long> k in Times(names)) { long w; if (!marked.TryGetValue(k.Key, out w) || w > k.Value) w = 0; long d = k.Value - w, x; string n = names[k.Key]; if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4); by.TryGetValue(n, out x); by[n] = x + d; all += d; if (x + d > most) { most = x + d; top = n; } }
+      return all > 0 && most >= all * 0.3 ? top : ""; } catch { return ""; } }
+  // how busy the NVIDIA chip is (its busiest engine, in percent, since the last call), without waking it up; -1 = not known
+  static string chip; static Dictionary<string, long> was; static long wasAt; public static string GpuTop = "";
+  static string Chip() { if (chip != null) return chip; chip = ""; try { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\DirectX")) foreach (string n in k.GetSubKeyNames()) using (Microsoft.Win32.RegistryKey a = k.OpenSubKey(n)) { object v = a.GetValue("VendorId"), l = a.GetValue("AdapterLuid"); if (v != null && l != null && Convert.ToInt64(v) == 0x10DE) { long x = Convert.ToInt64(l); chip = string.Format("luid_0x{0:x8}_0x{1:x8}_", (int)(x >> 32), (uint)(x & 0xffffffff)); } } } catch { } return chip; }
+  public static double GpuBusy() {
+    try { if (Chip() == "") return -1; Dictionary<string, long> now = new Dictionary<string, long>(); long at = Stopwatch.GetTimestamp(); InstanceDataCollection c = new PerformanceCounterCategory("GPU Engine").ReadCategory()["Running Time"]; if (c == null) return -1;
+      foreach (string n in c.Keys) { string s = n.ToLowerInvariant(); if (s.IndexOf(chip, StringComparison.Ordinal) >= 0 && (s.IndexOf("engtype_3d", StringComparison.Ordinal) >= 0 || s.IndexOf("engtype_compute", StringComparison.Ordinal) >= 0 || s.IndexOf("engtype_cuda", StringComparison.Ordinal) >= 0 || s.IndexOf("engtype_graphics", StringComparison.Ordinal) >= 0)) now[s] = c[n].RawValue; }
+      Dictionary<string, long> old = was; double span = (at - wasAt) * 1e7 / Stopwatch.Frequency; was = now; wasAt = at; if (now.Count == 0) { chip = null; was = null; return 0; } if (old == null || span <= 0) return 0;
+      Dictionary<string, double> by = new Dictionary<string, double>(); double top = 0, most = 0; int id = 0;
+      foreach (KeyValuePair<string, long> k in now) { long w; if (!old.TryGetValue(k.Key, out w)) w = 0; double x = 100.0 * Math.Max(0, k.Value - w) / span, y; int cut = k.Key.IndexOf("_luid_", StringComparison.Ordinal); string eng = k.Key.Substring(cut); by.TryGetValue(eng, out y); by[eng] = y + x; if (y + x > top) top = y + x; if (x > most) { most = x; id = int.Parse(k.Key.Substring(4, cut - 4)); } }
+      GpuTop = ""; if (id != 0) try { GpuTop = Process.GetProcessById(id).ProcessName; } catch { }
+      return Math.Min(100, top); } catch { return -1; } }
+} }
+'@
 Add-Type -Namespace BladeTuneWatcher -Name Shell -MemberDefinition @'
 [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
 [DllImport("kernel32.dll", SetLastError=true)] static extern System.IntPtr OpenProcess(int access, bool inherit, int pid);
@@ -145,6 +204,11 @@ function Get-GameProfile([string]$trigger) {
   $exe = (($trigger -replace '^[^:]+: ', '') -split '\\')[-1] -replace '\.exe$', ''
   foreach ($name in $exe, (Get-GameKey $trigger)) {
     if ($name -and $l.Games.ContainsKey($name)) { $p = $l.Modes[$l.Games[$name]].Clone(); $p.Name = $name; $p.Mode = $l.Games[$name]; return $p }
+  }
+  if ($trigger -like 'benchmark: *') {
+    $m = if ($exe -match $CpuBenchmarks) { 'Boost' } else { 'Full' }
+    $p = if ($l.Modes.ContainsKey($m)) { $l.Modes[$m].Clone() } else { @{ Kind = 'custom'; Cpu = $(if ($m -eq 'Boost') { 'boost' } else { 'high' }); Gpu = 'high'; Fans = 'max' } }
+    $p.Name = Get-GameKey $trigger; $p.Mode = $m; return $p
   }
   return $null
 }
@@ -336,6 +400,7 @@ function Confirm-PerfState([string]$want) {
 # Charger plugged in or unplugged (also called once at start if on battery)
 function Set-PowerSourceMode([bool]$ac) {
   if (Test-Path $hold) { Write-Log ("power: {0}, ON HOLD, not changing anything" -f $(if ($ac) { 'plugged in' } else { 'on battery' })); return }
+  Clear-Work
   $mode = Get-PerfMode
   if ($ac) { Set-CpuCap $false }
   if (-not $ac) {
@@ -368,9 +433,14 @@ function Set-PowerSourceMode([bool]$ac) {
 # Script started (sign-in) while already plugged in: if the charger went in while signed out,
 # the laptop is still in Silent or the battery mode, so apply the normal plugged-in setup. Balanced and Custom are left alone.
 function Set-StartMode {
-  if (Test-Path $hold) { Write-Log "started plugged in: ON HOLD, not changing anything"; return }
+  if (Test-Path $hold) { Write-Log "started plugged in: ON HOLD, not changing anything"; if ($script:workLeft) { $script:owed = $true }; return }
   $mode = Get-PerfMode
   if (-not $mode) { Start-Sleep -Seconds 3; $mode = Get-PerfMode }   # a bad read right after sign-in gets a second try
+  if ($mode -eq 'Custom' -and $script:workLeft -and -not $script:leftover) {   # stopped during heavy work: start over from Balanced, unless a mode was picked by hand since
+    $script:workOn = @{ Cpu = $script:workLeft[0]; Gpu = $script:workLeft[1] }
+    if (Test-WorkMode) { Write-Log 'started plugged in: still on the extra power for heavy work -> Balanced'; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced'; $script:workOn = $null; return }
+    $script:workOn = $null
+  }
   if ($mode -eq 'Custom' -and $script:leftover) {   # the watcher was stopped while a game ran: its mode is still on, so the normal end of a game deals with it
     Write-Log "started plugged in: still in the mode of $script:leftover"
     $script:active = $script:leftover; $script:owned = $true; $script:lastSeen = Get-Date
@@ -403,6 +473,7 @@ function Update-GameRoots {
 function Find-Trigger {
   Update-GameRoots
   $fallback = $null   # a game-folder program without a window (prefer the one with a window, i.e. the game itself)
+  $bench = -not (Test-Path $workOff)
   $found = @()        # with two games open: the one in front, else the one already in use, else the first
   foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
     $name = $p.ProcessName
@@ -412,22 +483,21 @@ function Find-Trigger {
     $ignored = $false
     foreach ($r in $IgnoreRoots) { if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $ignored = $true; break } }
     if ($ignored -or $name -match $HelperNames) { continue }
-    foreach ($r in $GameRoots) {
-      if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) {
-        $known = Get-GameProfile "game: $path"; if ($known -and $known.Kind -eq 'ignore') { break }
-        $ended = $false; try { $ended = $p.HasExited } catch {}   # Windows can keep listing a crashed game that has already ended
-        if ($ended) { break }
-        $win = $false; try { $win = $p.MainWindowHandle -ne [IntPtr]::Zero } catch {}
-        if ($win) { $found += "game: $path"; break }
-        $t = "game: $path"; $mine = $script:activeKey -and (Get-GameKey $t) -eq $script:activeKey   # of several, the game already in use
-        if (-not $fallback -or ($mine -and (Get-GameKey $fallback) -ne $script:activeKey)) { $fallback = $t }
-        break
-      }
-    }
+    $t = $null
+    if ($bench -and ($name -match $CpuBenchmarks -or $name -match $Benchmarks -or $path -like '*\Unigine\*')) { $t = "benchmark: $path" }
+    else { foreach ($r in $GameRoots) { if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $t = "game: $path"; break } } }
+    if (-not $t) { continue }
+    $known = Get-GameProfile $t; if ($known -and $known.Kind -eq 'ignore') { continue }
+    $ended = $false; try { $ended = $p.HasExited } catch {}   # Windows can keep listing a crashed game that has already ended
+    if ($ended) { continue }
+    $win = $false; try { $win = $p.MainWindowHandle -ne [IntPtr]::Zero } catch {}
+    if ($win) { $found += $t; continue }
+    $mine = $script:activeKey -and (Get-GameKey $t) -eq $script:activeKey   # of several, the game already in use
+    if (-not $fallback -or ($mine -and (Get-GameKey $fallback) -ne $script:activeKey)) { $fallback = $t }
   }
   if ($found.Count -gt 1) {
-    $front = "game: $([BladeTuneWatcher.Shell]::ForegroundPath())"
-    foreach ($t in $found) { if ($t -eq $front) { return $t } }
+    $front = [BladeTuneWatcher.Shell]::ForegroundPath()
+    foreach ($t in $found) { if (($t -replace '^[^:]+: ', '') -eq $front) { return $t } }
     foreach ($t in $found) { if ($script:activeKey -and (Get-GameKey $t) -eq $script:activeKey) { return $t } }
   }
   if ($found.Count) { return $found[0] }
@@ -440,6 +510,71 @@ function Find-Trigger {
   return $null
 }
 
+# ---- heavy work without a game: more power for as long as it lasts ----
+function Get-CpuWatts { [BladeTuneWatcher.Load]::CpuWatts() }
+function Get-GpuLoad {   # watts and limit; nvidia-smi would wake up a sleeping chip, so it is only asked while the chip is busy
+  if ([BladeTuneWatcher.Load]::GpuBusy() -lt 50) { return 0, 0 }
+  $v = ((& nvidia-smi --query-gpu=power.draw,enforced.power.limit --format=csv,noheader,nounits 2>$null) | Select-Object -First 1) -split ',\s*'
+  return ($v[0] -as [double]), ($v[1] -as [double])
+}
+function Reset-Work {
+  $script:workCpu = New-Object 'Collections.Generic.List[object]'; $script:workGpu = New-Object 'Collections.Generic.List[object]'
+  $script:workScan = 0; [void](Get-CpuWatts); $script:workLast = Get-Date
+}
+function Add-WorkSample($list, [bool]$held, [bool]$busy) {
+  $list.Add([pscustomobject]@{ T = Get-Date; Held = $held; Busy = $busy })
+  while ($list.Count -and ((Get-Date) - $list[0].T).TotalSeconds -gt $WorkDownSeconds + 30) { $list.RemoveAt(0) }
+}
+function Test-WorkHeld($list, [int]$least) {     # at the limit, nearly all the time
+  $from = (Get-Date).AddSeconds(-$WorkUpSeconds); if (-not $list.Count -or $list[0].T -gt $from) { return $false }
+  $r = @($list | Where-Object { $_.T -gt $from }); return $r.Count -ge $least -and @($r | Where-Object { $_.Held }).Count -ge $r.Count * 0.8
+}
+function Test-WorkQuiet($list) {                 # a short burst doesn't count as work
+  $from = (Get-Date).AddSeconds(-$WorkDownSeconds); if (-not $list.Count -or $list[0].T -gt $from) { return $false }
+  $r = @($list | Where-Object { $_.T -gt $from }); return @($r | Where-Object { $_.Busy }).Count -le $r.Count * 0.1
+}
+function Clear-Work { $script:workOn = $null; Remove-Item $workFile -ErrorAction SilentlyContinue }
+# Is the laptop still in the state this script left it in? $null = could not be read
+function Test-WorkMode {
+  $st = Invoke-Bh status 2>&1 | Out-String; if ($st -notmatch 'Performance:\s*(\w+)') { return $null }; $mode = $Matches[1]
+  if (-not $script:workOn) { return $mode -eq 'Balanced' }
+  $c = if ($st -match 'CPU Boost:\s*(\w+)') { $Matches[1] }; $g = if ($st -match 'GPU Boost:\s*(\w+)') { $Matches[1] }; $f = if ($st -match 'Max Fan:\s*(\w+)') { $Matches[1] }
+  return $mode -eq 'Custom' -and $c -eq $script:workOn.Cpu -and $g -eq $script:workOn.Gpu -and $f -ne 'Enable'
+}
+function Test-WorkByHand {   # $true = someone picked another mode: leave it alone until the work is done
+  $ok = Test-WorkMode; if ($null -eq $ok) { return $null }; if ($ok) { return $false }
+  Write-Log "heavy work: the mode was picked by hand, leaving it"; $script:workBlock = $true; Clear-Work; return $true
+}
+# medium/medium is what Balanced gives, so that means: back to Balanced
+function Set-Work([string]$cpu, [string]$gpu) {
+  if ((Test-WorkByHand) -ne $false) { return }
+  $on = $script:workOn
+  if ($cpu -eq 'medium' -and $gpu -eq 'medium') { Write-Log 'heavy work is over: Custom -> Balanced'; Clear-Work; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced'; return }
+  $whoC = if ($cpu -ne 'high') { '' } elseif ($on -and $on.Cpu -eq 'high') { $on.WhoCpu } else { [BladeTuneWatcher.Load]::Busiest() }
+  $whoG = if ($gpu -ne 'high') { '' } elseif ($on -and $on.Gpu -eq 'high') { $on.WhoGpu } else { [BladeTuneWatcher.Load]::GpuTop }
+  Write-Log "heavy work: CPU $cpu$(if ($whoC) { " ($whoC)" }), GPU $gpu$(if ($whoG) { " ($whoG)" }), normal fans"
+  $script:workOn = @{ Cpu = $cpu; Gpu = $gpu; WhoCpu = $whoC; WhoGpu = $whoG }
+  try { [IO.File]::WriteAllText($workFile, "$cpu`t$gpu`t$whoC`t$whoG") } catch {}
+  $script:gameProfile = @{ Kind = 'custom'; Cpu = $cpu; Gpu = $gpu; Fans = 'auto' }   # Set-ProfileLevels and the check below read it
+  try { if ($on) { Set-ProfileLevels } else { Set-PerfMode 'custom' }; Confirm-PerfState 'Custom' } finally { $script:gameProfile = $null }
+}
+function Step-Work {   # every scan while no game runs, plugged in, not on hold
+  if (Test-Path $workOff) { if ($script:workOn) { Set-Work 'medium' 'medium' }; $script:workBlock = $false; $script:workLast = [datetime]::MinValue; return }
+  if (((Get-Date) - $script:workLast).TotalSeconds -gt 20) { Reset-Work; return }   # back from a game, the battery, a hold or sleep: start over
+  $w = Get-CpuWatts; $held = $w -ge $WorkCpuWatts
+  if ($held -and -not ($script:workCpu.Count -and $script:workCpu[$script:workCpu.Count - 1].Held)) { [BladeTuneWatcher.Load]::Mark() }
+  Add-WorkSample $script:workCpu $held ($w -ge $WorkCpuQuiet)
+  if ($script:workScan % 3 -eq 0) { $gw, $gl = Get-GpuLoad; Add-WorkSample $script:workGpu ($gl -ge 60 -and $gw -ge $gl - $WorkGpuRoom) ($gw -ge $WorkGpuQuiet) }
+  $script:workScan++; $script:workLast = Get-Date
+  $on = $script:workOn; $quietC = Test-WorkQuiet $script:workCpu; $quietG = Test-WorkQuiet $script:workGpu
+  if ($script:workBlock) { if ($quietC -and $quietG) { $script:workBlock = $false }; return }
+  if ($on -and $script:workScan % 5 -eq 0 -and (Test-WorkByHand)) { return }
+  $cpu = if ($on) { $on.Cpu } else { 'medium' }; $gpu = if ($on) { $on.Gpu } else { 'medium' }; $old = "$cpu/$gpu"
+  if ($cpu -ne 'high') { if (Test-WorkHeld $script:workCpu 8) { $cpu = 'high' } } elseif ($quietC) { $cpu = 'medium' }
+  if ($gpu -ne 'high') { if (Test-WorkHeld $script:workGpu 3) { $gpu = 'high' } } elseif ($quietG) { $gpu = 'medium' }
+  if ("$cpu/$gpu" -ne $old) { Set-Work $cpu $gpu; $script:workLast = Get-Date }
+}
+
 # one copy only
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Local\BladeTuneWatcher', [ref]$created)
@@ -449,7 +584,8 @@ if (-not (Test-Path $bhelper)) { Write-Log "bhelper.exe missing, stopping"; exit
 Write-Log "watcher started (pid $PID)"
 Set-CpuCap $false   # only does something after a crash or restart in the middle of a game on battery
 $leftover = try { ([IO.File]::ReadAllText($stateFile)).Trim([char]0xFEFF, "`r", "`n", ' ') } catch { '' }   # still there = stopped while a game ran
-Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
+$workLeft = try { ([IO.File]::ReadAllText($workFile)) -split "`t" } catch { $null }                              # still there = stopped during heavy work
+Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile, $workFile -ErrorAction SilentlyContinue
 
 $owned = $false        # true when this script switched to Custom
 $batteryOwned = $false # true when this script switched to Silent for battery
@@ -463,6 +599,9 @@ $usedList = $null      # the list's timestamp when the mode was applied
 $newName = $null; $newCount = 0   # a different game seen while a game runs (see below)
 $lastSeen = [datetime]::MinValue
 $usedLift = ''        # the extra levels in use (see Get-Lift)
+$workOn = $null        # the extra levels for heavy work in use (see Step-Work)
+$workBlock = $false    # a mode was picked by hand during heavy work
+$workLast = [datetime]::MinValue; $workScan = 0; $workCpu = $null; $workGpu = $null
 $held = $false; $heldAC = $null; $owed = $false   # hold is on; power source when it went on; a game closed meanwhile
 
 while ($true) {
@@ -483,6 +622,11 @@ while ($true) {
       $owed = $false
     }
 
+    if ($trigger -and $workOn) {
+      # a game takes over from heavy work: it gets its own mode below. One without a mode must not inherit the extra power.
+      if ($onAC -and -not (Test-Path $hold) -and -not (Get-GameProfile $trigger) -and (Test-WorkMode)) { Write-Log 'heavy work: a game without a mode started, Custom -> Balanced'; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced' }
+      Clear-Work
+    }
     if ($trigger) {
       $lastSeen = Get-Date
       if (-not $active) {
@@ -539,6 +683,7 @@ while ($true) {
       $active = $null; $activeKey = $null; $asked = @(); $owned = $false; $gameProfile = $null; $usedLift = ''
       Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
     }
+    elseif (-not $active -and $onAC -and -not (Test-Path $hold)) { Step-Work }
   } catch { Write-Log ("error: " + $_.Exception.Message) }
   Start-Sleep -Seconds $PollSeconds
 }

@@ -131,7 +131,9 @@ static partial class GameMode {
       o.Kind = ""; WriteNow(o); } catch (Exception e) { Log(e); }
   }
 
-  static bool Off(string game) { return File.Exists(Path.Combine(Dir, "hold")) || File.Exists(Path.Combine(Dir, "learn-off")) || game == "" || Regex.IsMatch(game, "^Adobe apps$|3DMark|benchmark", RegexOptions.IgnoreCase); }
+  static bool Off(string game) { return File.Exists(Path.Combine(Dir, "hold")) || File.Exists(Path.Combine(Dir, "learn-off")) || game == "" || NeverTuned(game); }
+  // a benchmark has to run in one fixed mode, or its scores can't be compared
+  static bool NeverTuned(string game) { return Regex.IsMatch(game, "^Adobe apps$|3DMark|PCMark|benchmark|cinebench|geekbench|y-cruncher|superposition|furmark|kombustor|gravitymark|octanebench|^performancetest", RegexOptions.IgnoreCase) || BenchMode(game) != null; }
 
   static void Live(string csv, string game) {
     if (Off(game)) { DropLift(); return; } Mode cur; string listed; List<Mode> modes = LevelModes(game, out cur, out listed); if (cur == null) { DropLift(); return; }      // not on the list, or Balanced / Silent

@@ -124,13 +124,19 @@ static partial class GameMode {
     for (int i = 0; i < lines.Count; i++) { Match m = Regex.Match(lines[i], @"^\s*\[(\w+)\]\s*$"); if (m.Success) { section = m.Groups[1].Value.ToLower(); continue; } m = Regex.Match(lines[i], @"^\s*(.+?)\s*=\s*[^=]+$"); if (section == "games" && m.Success && !lines[i].TrimStart().StartsWith("#") && Same(m.Groups[1].Value, game)) { lines.RemoveAt(i); i--; } }
     File.WriteAllText(List, string.Join("\r\n", lines.ToArray()).TrimEnd() + "\r\n", new UTF8Encoding(false));
   }
+  // The running game is a benchmark (Razer-AutoPerf.ps1 found it by name): the mode it gets when it is not in the list. The names of the processor ones are the same there.
+  static string BenchMode(string game) { if (game == "" || !Same(game, Current())) return null; Match m = Regex.Match(ReadOr(F("active.txt"), ""), @"^\uFEFF?benchmark: .*?([^\\]+?)(\.exe)?\s*$", RegexOptions.IgnoreCase); return !m.Success ? null : Regex.IsMatch(m.Groups[1].Value, "^(cinebench.*|geekbench.*|corona.*benchmark.*|y-cruncher.*)$", RegexOptions.IgnoreCase) ? "Boost" : "Full"; }
+  // Extra power for heavy work without a game (working.txt: CPU level, GPU level, and which program keeps each of them busy)
+  static string WorkNow() { string[] p = Has("working.txt") ? ReadOr(F("working.txt"), "").Trim('\uFEFF', '\r', '\n').Split('\t') : new string[0]; if (p.Length != 4) return null; bool c = Same(p[0], "high"), g = Same(p[1], "high"); string cw = p[2] == "" ? "Your work" : p[2], gw = p[3] == "" ? "Your work" : p[3];
+    return !c && !g ? null : (c && g ? (Same(cw, gw) ? cw + " keeps both the processor and the graphics at their power limit" : cw + " keeps the processor at its power limit and " + (p[3] == "" ? "something else" : gw) + " the graphics") + ", so both run on High." : c ? cw + " keeps the processor at its power limit, so it runs on High." : gw + " keeps the graphics at their power limit, so they run on High.") + " Back to Balanced once it has been quiet for 2 minutes."; }
+  static string WorkTitle() { string s = ReadOr(F("working.txt"), "").Trim('\uFEFF'); return Regex.IsMatch(s, "^high\thigh", RegexOptions.IgnoreCase) ? "CPU and GPU on High" : Regex.IsMatch(s, "^high", RegexOptions.IgnoreCase) ? "CPU on High" : "GPU on High"; }
   static string TuneWord(string game, string mode) {
-    if (Same(mode, "ignore")) return "Not a game"; if (Regex.IsMatch(game, "^Adobe apps$|3DMark|benchmark", RegexOptions.IgnoreCase)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; Learned l = FindLearned(game);
+    if (Same(mode, "ignore")) return "Not a game"; if (NeverTuned(game)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; Learned l = FindLearned(game);
     return l == null ? "Not started" : l.Final ? "Settled" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
   }
   // no game running: set a mode right now (it lasts until a game closes or the charger is plugged or unplugged)
   static void ApplyNow(string name) {
-    ModeDef d = Defs().Find(delegate(ModeDef x) { return Same(x.Name, name); }); string bh = F("bhelper.exe"); bool ac = OnAC;
+    ModeDef d = Defs().Find(delegate(ModeDef x) { return Same(x.Name, name); }); string bh = F("bhelper.exe"); bool ac = OnAC; try { File.Delete(F("working.txt")); } catch { }
     Background(delegate {
       if (d == null) { Run(bh, "set fan max disable"); Run(bh, "set perf " + name.ToLower()); }
       else { Run(bh, "set perf custom"); Run(bh, "set cpu " + d.Cpu); Run(bh, "set gpu " + d.Gpu); Run(bh, "set fan max " + (d.Fans == "max" && ac ? "enable" : "disable")); }
