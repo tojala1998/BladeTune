@@ -128,6 +128,7 @@ namespace BladeTuneRec { public static class Win {
       if (w != null && (j[8] != w[8] || j[10] != w[10] || Math.Abs(j[2] - w[2]) > 3000 || Math.Abs(j[3] - w[3]) > 3000)) lastPad = now; } } catch { }
     Pad.Want(); if (Pad.Last > lastPad) lastPad = Pad.Last;
     int[] l = { 8, 0 }; int age = GetLastInputInfo(l) ? now - l[1] : int.MaxValue; return Math.Max(0, Math.Min(age, now - lastPad)) / 1000.0; }
+  public static double PadAge() { return Math.Max(0, Environment.TickCount - lastPad) / 1000.0; }   // the controller alone, as InputAge last saw it
   public static int Front() { int p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
   public static string Screen() {   // the screen the front window is on, e.g. 2560x1440@120
     byte[] i = new byte[104]; i[0] = 104; if (!GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), 2), i)) return "";
@@ -260,6 +261,13 @@ function Test-GameProcess([int]$id, [string]$name, [string]$exe) {
 }
 # Another program's window is in front: many games slow themselves down then (Jump King: 47 instead of 59 FPS), so it doesn't count as play.
 function Test-OtherInFront([string]$exe) { $f = [BladeTuneRec.Win]::Front(); if (-not [BladeTuneRec.Win]::Path($f)) { return $false }; -not (Test-GameProcess $f '' $exe) }
+# Seconds since the game was last played. While another window is in front, the keyboard and mouse belong to that window, but a controller still
+# reaches the game.
+function Get-PlayedAge([string]$exe) {
+  $age = [BladeTuneRec.Win]::InputAge()
+  if ($exe -and $age -lt 999 -and (Test-OtherInFront $exe)) { $age = [math]::Min(999, [BladeTuneRec.Win]::PadAge()) }
+  return $age
+}
 function Get-GameKeyNow { try { return ([IO.File]::ReadAllText($keyFile)).Trim([char]0xFEFF, "`r", "`n", ' ') } catch { return '' } }
 function Show-Toast([string]$title, [string]$text) {
   if (Test-Path (Join-Path $here 'toasts-off')) { return }   # Notifications off in BladeTune
@@ -492,7 +500,7 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
       $lt = (Get-Item -LiteralPath $liftFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; if ($lt -ne $liftTime) { $liftTime = $lt; $modeDue = $n + 5 }
       if ($n % 60 -eq 0 -or $n -eq 8 -or ($modeDue -and ($n -eq $modeDue -or $n -eq $modeDue + 6))) { $mode = Get-RazerMode }
 
-      $played = [BladeTuneRec.Win]::InputAge(); if ($exe -and $played -lt 999 -and (Test-OtherInFront $exe)) { $played = 999 }
+      $played = Get-PlayedAge $exe
       $w.WriteLine((Csv @(
         $now.ToString('yyyy-MM-dd HH:mm:ss'), $game, $label, ($mode + $(if ([BladeTuneRec.Power]::OnBattery()) { ' (battery)' })), (F $pmr.fps), (F $pmr.ftmax), $pmr.app,
         (F $v.util), (F $v.mhz 0), (F $coreMax 0), (F $hw.cpu_eff_mhz 0), (F $v.limit), (F $v.flags 0), $hw.cpu_throttle, (F $v.pkg), (F $v.pp0), (F $v.pp1), (F $hw.cpu_pl1 0), (F $hw.cpu_pl2 0),

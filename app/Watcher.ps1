@@ -64,6 +64,8 @@ $GameRoots = @($SteamCommon) + @('C:\XboxGames\', 'C:\Program Files\Epic Games\'
 if (-not (Test-Path -LiteralPath $folderFile)) { try { Set-Content -LiteralPath $folderFile -Encoding UTF8 -Value (@('# Anything running from these folders counts as a game. One folder per line.') + $GameRoots) } catch {} }
 # ...except these helpers (regex on the program name, without .exe)...
 $HelperNames = '^(UnityCrashHandler(32|64)?|CrashReport(er|Client)?|crashpad_handler|.*CrashHandler.*|.*ErrorReporter.*|REDprelauncher|EasyAntiCheat.*|BEService.*|vc_?redist.*|dxsetup|DXSETUP|.*[Uu]ninstall.*|.*[Ss]etup.*|ModOrganizer|nxmhandler|QtWebEngineProcess|wallpaper(32|64)|webwallpaper(32|64)|ui32|steamwebhelper|cefsharp.*|CefSharp.*)$'
+# ...programming tools that a game project keeps in its own folder...
+$ToolPaths = '\\(\.?venv|node_modules|CMakeFiles)\\|\\(cmake|ninja)\.exe$'
 # ...and these folders: Wallpaper Engine runs all the time, and Steam's shared installers (C++ runtimes, .NET, DirectX) run before a game's first launch.
 $IgnoreRoots = @($SteamCommon | ForEach-Object { "${_}wallpaper_engine\"; "${_}Steamworks Shared\" }) + @($config.ignoreFolders | Where-Object { $_ } | ForEach-Object { "$_".TrimEnd('\') + '\' })
 
@@ -482,7 +484,7 @@ function Find-Trigger {
     if (-not $path) { continue }
     $ignored = $false
     foreach ($r in $IgnoreRoots) { if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $ignored = $true; break } }
-    if ($ignored -or $name -match $HelperNames) { continue }
+    if ($ignored -or $name -match $HelperNames -or $path -match $ToolPaths) { continue }
     $t = $null
     if ($bench -and ($name -match $CpuBenchmarks -or $name -match $Benchmarks -or $path -like '*\Unigine\*')) { $t = "benchmark: $path" }
     else { foreach ($r in $GameRoots) { if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $t = "game: $path"; break } } }
