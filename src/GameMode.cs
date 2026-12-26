@@ -166,8 +166,9 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       };
       all.Children.Add(b);
     };
-    if (game != "") { foreach (string[] m in modes) add(m[0], m[1], m[0]); add("Not a game", "don't ask about this again", "ignore");
-      if (FindClaude() != null) add("Ask Claude", "looks up the best mode and graphics settings for this laptop", "*claude"); }
+    if (game != "") { foreach (string[] m in modes) add(m[0], m[1], m[0]);
+      Action no = delegate { add("Not a game", "don't ask about this again", "ignore"); }; if (all.Children.Count < 9) no();      // Ask Claude is always the tenth: key 0
+      if (FindClaude() != null) add("Ask Claude", "looks up the best mode and graphics settings for this laptop", "*claude"); if (all.Children.Count < 11 && modes.Count > 8) no(); }
     if (hot) Extras(w, game, showAnswer, delegate { w.Tag = "other"; Process.Start("notepad.exe", "\"" + List + "\""); w.Close(); });
     showAnswer(); if (Running(game)) watch();
     string home = Desktop(); DispatcherTimer desk = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) }; w.Closed += delegate { desk.Stop(); };
@@ -292,7 +293,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
     List<string> modes = Modes(g.Folder); modes.RemoveAt(0); List<string> names = new List<string>(); foreach (string m in modes) names.Add(m.Substring(0, m.IndexOf(" = ")));
     System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
     string schema = "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":" + js.Serialize(names) + "},\"expected\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"settings\":{\"type\":\"string\"},\"whatif\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"mode\",\"expected\",\"reason\",\"settings\",\"whatif\"],\"additionalProperties\":false}";
-    string q = "I want to play the PC game " + js.Serialize(g.Name) + (g.Id != "" ? " (Steam app " + g.Id + ")" : g.Program != "" ? " (not from Steam; program: " + g.Program + ")" : "") + ". Search the web, at most 4 searches, for the best graphics settings, how it performs on hardware like mine, and whether the CPU or the GPU limits it.\n"
+    string q = "I want to play the PC game " + js.Serialize(g.Name) + (g.Id != "" ? " (Steam app " + g.Id + ")" : g.Program != "" ? " (not from Steam; program: " + Path.GetFileName(g.Program) + ")"   /* no full path: that can hold a user name */ : "") + ". Search the web, at most 4 searches, for the best graphics settings, how it performs on hardware like mine, and whether the CPU or the GPU limits it.\n"
       + "Laptop: " + Setting("laptop", "a Razer Blade 16 (2023)") + ". Screen: " + Setting("screens", "the laptop's own") + ".\n"
       + "Pick the performance mode that fits. High and medium are power limits: do not pay for heat and fan noise the game cannot use, but do not hold a demanding game back.\n- " + string.Join("\n- ", modes.ToArray()) + "\n"
       + "mode: one of the names above. expected: likely FPS and graphics settings, at most 15 words. reason: one plain sentence, at most 25 words; say so if you found no real benchmarks and are guessing from the game's type and age. settings: the graphics settings to use for the best balance of looks and smooth play on this laptop, naming the few that matter most (upscaling, frame generation, ray tracing, the expensive ones to lower), at most 60 words. "

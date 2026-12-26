@@ -14,6 +14,7 @@ GPU heavy = CPU medium, GPU high, fans max
 GPU bound = CPU low, GPU high, fans max
 Light     = CPU medium, GPU low, fans auto
 Low       = CPU low, GPU low, fans auto
+Boost     = CPU boost, GPU high, fans max
 
 [games]
 Adobe apps                               = Full

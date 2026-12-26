@@ -7,6 +7,7 @@
 #   2. HWiNFO64.INI: sensors only, no welcome screen, minimised, shared memory on, 1 s polling (yours is kept as HWiNFO64.INI.before-bladetune)
 #   3. Scheduled tasks \BladeTune\Start Sensors, Stop Sensors and Restart PresentMon, which you may start without elevation
 #   4. A short test
+# Run it again after an update if Install.ps1 asks for it.
 #
 # Undo everything:  Setup-Sensors-Admin.ps1 -Undo
 param([switch]$Undo, [string]$PresentMon = '', [string]$HWiNFO = "$env:ProgramFiles\HWiNFO64\HWiNFO64.EXE")
@@ -26,6 +27,9 @@ if ($Undo) {
 }
 
 if (-not (Test-Path $HWiNFO)) { throw "HWiNFO was not found at $HWiNFO. Install it, or pass its path with -HWiNFO." }
+# it will run as admin, so it has to be where only admins can change it
+$HWiNFO = [IO.Path]::GetFullPath($HWiNFO)
+if (-not (@($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ -and $HWiNFO.StartsWith("$_\", 'OrdinalIgnoreCase') })) { throw "HWiNFO has to be installed in Program Files (found: $HWiNFO)." }
 if (-not $PresentMon) {
   $PresentMon = @("$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:ProgramFiles\WinGet\Packages") | Where-Object { Test-Path $_ } |
     ForEach-Object { Get-ChildItem $_ -Recurse -Filter presentmon.exe -ErrorAction SilentlyContinue } | Select-Object -First 1 -ExpandProperty FullName
@@ -42,6 +46,7 @@ $sig = Get-AuthenticodeSignature "$dir\presentmon.exe"   # checked on the copy t
 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Intel') { Remove-Item "$dir\presentmon.exe" -Force; throw 'presentmon.exe is not signed by Intel, so it is not used.' }
 Set-Content -Path "$dir\sensors.ps1" -Encoding UTF8 -Value (@'
 param([ValidateSet('Start','Stop','PresentMon')][string]$Action)
+$env:PSModulePath = "$PSHOME\Modules"   # Windows' own commands only: a module planted in your Documents folder would run as admin
 # Started by the \BladeTune\ scheduled tasks (admin) for BladeTune's Recorder.ps1.
 $hw = '@HWINFO@'; $live = Join-Path $PSScriptRoot 'live'; $csv = Join-Path $live 'presentmon-live.csv'
 function Write-Line($m) { try { $l = Join-Path $live 'sensors.log'; if ((Test-Path $l) -and (Get-Item $l).Length -gt 256KB) { Remove-Item $l }; Add-Content $l ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $m) } catch {} }
@@ -49,7 +54,7 @@ function Start-PM {
   Remove-Item $csv -ErrorAction SilentlyContinue
   # through a cmd redirect, not --output_file: PresentMon locks its own output file, so the recorder couldn't read it live
   $a = '--output_stdout --session_name BladeTune --stop_existing_session --no_console_stats --v1_metrics --exclude dwm.exe --exclude explorer.exe'
-  Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', "`"`"$PSScriptRoot\presentmon.exe`" $a > `"$csv`"`""
+  Start-Process ([Environment]::SystemDirectory + '\cmd.exe') -WindowStyle Hidden -ArgumentList '/c', "`"`"$PSScriptRoot\presentmon.exe`" $a > `"$csv`"`""
 }
 Get-Process presentmon -ErrorAction SilentlyContinue | Where-Object Path -eq "$PSScriptRoot\presentmon.exe" | Stop-Process -Force
 switch ($Action) {
@@ -57,7 +62,9 @@ switch ($Action) {
     Get-Process HWiNFO64 -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
     Start-Process $hw -WindowStyle Minimized; Start-PM; Write-Line 'started HWiNFO and PresentMon' }
   'PresentMon' { Start-Sleep -Milliseconds 500; Start-PM; Write-Line 'restarted PresentMon (no frame data)' }
-  'Stop' { Get-Process HWiNFO64 -ErrorAction SilentlyContinue | Stop-Process -Force; Write-Line 'stopped HWiNFO and PresentMon' }
+  'Stop' { Get-Process HWiNFO64 -ErrorAction SilentlyContinue | Stop-Process -Force
+    for ($i = 0; $i -lt 10 -and (Test-Path $csv); $i++) { Start-Sleep -Milliseconds 300; Remove-Item $csv -ErrorAction SilentlyContinue }   # about 100 MB an hour
+    Write-Line 'stopped HWiNFO and PresentMon' }
 }
 '@).Replace('@HWINFO@', $HWiNFO.Replace("'", "''"))
 Set-Content -Path "$dir\run-hidden.vbs" -Encoding ASCII -Value @(

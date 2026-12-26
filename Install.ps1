@@ -4,12 +4,18 @@
 #   3. builds app\BladeTune.exe from src with the C# compiler that comes with Windows
 #   4. adds BladeTune to your Start menu and Startup folder, and starts it
 #
+# After an update it also stops the old version first. Close your games before that.
+#
 #   powershell -ExecutionPolicy Bypass -File Install.ps1 [-NoStartup] [-NoStart]
 #   -NoStartup: don't start it at sign-in     -NoStart: don't start it now
 param([switch]$NoStartup, [switch]$NoStart)
 $ErrorActionPreference = 'Stop'
 $app = Join-Path $PSScriptRoot 'app'; $src = Join-Path $PSScriptRoot 'src'
 $exe = Join-Path $app 'BladeTune.exe'; $bhelper = Join-Path $app 'bhelper.exe'
+
+# the background scripts of this copy
+function Get-Scripts { Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -and ($_.CommandLine.Contains("-File `"$app\Watcher.ps1`"") -or $_.CommandLine.Contains("-File `"$app\Recorder.ps1`"")) } }
+if ((Test-Path -LiteralPath (Join-Path $app 'active.txt')) -and (Get-Scripts)) { Write-Host 'A game or creative app is running. Close it, then run this again.' -ForegroundColor Red; exit 1 }
 
 # 1. bhelper
 if (-not (Test-Path -LiteralPath $bhelper)) { Write-Host 'app\bhelper.exe is missing. See "Install" in the README for where to get it.' -ForegroundColor Red; exit 1 }
@@ -40,6 +46,7 @@ $new = Join-Path ([IO.Path]::GetTempPath()) ("BladeTune-{0}.exe" -f [guid]::NewG
 & "$fw\csc.exe" /nologo /target:winexe /optimize "/win32icon:$src\BladeTune.ico" "/lib:$fw\WPF" /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll "/r:$fw\System.Xaml.dll" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Management.dll /r:System.Web.Extensions.dll /r:UIAutomationTypes.dll "/out:$new" (Get-ChildItem "$src\*.cs").FullName
 if ($LASTEXITCODE) { throw 'The build failed.' }
 Get-Process BladeTune -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force
+Get-Scripts | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }   # the old ones would keep the new ones from starting
 Start-Sleep -Milliseconds 500
 Move-Item -LiteralPath $new $exe -Force
 Write-Host '3. built app\BladeTune.exe'
@@ -57,3 +64,5 @@ if (-not $NoStartup) {
 if (-not $NoStart) { Start-Process (Join-Path $env:WINDIR 'System32\wscript.exe') "`"$vbs`""; Write-Host '   started. Open BladeTune from the Start menu; Ctrl+Alt+Shift+P opens the mode menu in a game.' }
 if (-not (Get-ScheduledTask -TaskPath '\BladeTune\' -TaskName 'Start Sensors' -ErrorAction SilentlyContinue)) {
   Write-Host 'Next: run setup\Setup-Sensors-Admin.ps1 once as admin. Without it there is no FPS recording and no autotune.' -ForegroundColor Yellow }
+elseif ((Get-Content "$env:ProgramFiles\BladeTune\sensors.ps1" -Raw -ErrorAction SilentlyContinue) -notmatch 'PSModulePath') {
+  Write-Host 'Next: run setup\Setup-Sensors-Admin.ps1 again as admin. This version makes the sensor tasks safer.' -ForegroundColor Yellow }

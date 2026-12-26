@@ -15,16 +15,18 @@ Synapse has one Custom setting for everything. BladeTune keeps a list with a mod
 ## What it does
 
 - **A mode per game.** A new game brings up a small popup to pick one. Ctrl+Alt+Shift+P opens the same menu during a game.
-- **Autotune.** After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. After about 45 minutes without a reason to change, the mode counts as settled, but autotune keeps watching. Time when other programs keep the processor or the NVIDIA chip busy doesn't count either. Games that run on the Intel graphics are judged by FPS and the processor only.
+- **Autotune.** After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. It doesn't add power for frames your screen can't show, and each screen has its own memory, so a TV and the laptop can end up on different modes. After about 45 minutes without a reason to change, the mode counts as settled, but autotune keeps watching. Time when other programs keep the processor or the NVIDIA chip busy doesn't count either. Games that run on the Intel graphics are judged by FPS and the processor only.
+- **Boost.** When a game on Full is held back by the processor's power limit, autotune tries CPU boost. It stays only if FPS goes up by at least 5% and the processor stays under 95 °C. To rule it out, delete the `Boost` line in `app\game-profiles.txt`.
 - **Room for other programs.** If something else is busy (a compile, an image model) and the game loses FPS over it, the game gets a higher CPU or GPU level until that's done, when more power can help. It's never saved as the game's mode, the other program isn't slowed down, and it's off on battery.
 - **Battery.** Unplugged, the laptop goes to Silent. Games still ask for their own mode and get what the battery can give.
 - **An app** with live readings, the game list, what autotune did and why, battery settings, and a history to compare sessions.
-- **Claude lookups (optional, off by default).** With [Claude Code](https://claude.com/claude-code) installed and signed in, it can look up how a game runs and suggest a mode. This sends the game's name and your laptop model, and uses your own plan.
+- **Claude lookups (optional, off by default).** With [Claude Code](https://claude.com/claude-code) installed and signed in, it can look up how a game runs and suggest a mode. It uses your own plan. See Privacy for what it sends.
 
 ![The Games page: one mode per game](docs/games.png)
 
 | Mode | CPU | GPU | Fans | For games that |
 |---|---|---|---|---|
+| Boost | boost | high | max | need more than Full gives the CPU. The hottest mode |
 | Full | high | high | max | need everything |
 | CPU heavy | high | medium | max | lean on the CPU |
 | CPU bound | high | low | max | are held back by the CPU only |
@@ -64,6 +66,8 @@ Needs Windows 11, an NVIDIA GPU and .NET Framework 4 (part of Windows).
    powershell -ExecutionPolicy Bypass -File setup\Setup-Sensors-Admin.ps1
    ```
 5. Optional, for longer battery life: `setup\Setup-Battery-Caps-Admin.ps1` (admin) limits CPU and GPU clocks on battery.
+
+**Updating:** close your games, copy the new files over the old ones (your settings and recordings stay), and run `Install.ps1` again. It tells you if the sensor setup has to run again too. Game lists from before Boost don't have that mode: add `Boost = CPU boost, GPU high, fans max` under `[modes]` in `app\game-profiles.txt` if you want it.
 
 Synapse can stay installed. Changes you make there during a game are left alone until the game closes.
 
@@ -106,6 +110,8 @@ Your settings and recordings stay in the `app` folder until you delete it.
 ## Privacy
 
 Recordings, logs and the game list stay on your PC and are left out of git. "Last input" only records how long ago a key, mouse or controller was used, never which one. While a game runs, recordings also note the name of the other program that uses the most processor or graphics time. Nothing goes online unless you turn on Claude lookups.
+
+A lookup goes to Claude, which searches the web. It sends the game's name and Steam number or program file name, the laptop and screens from `config.json`, your modes and GPU limits, and what BladeTune measured for that game. To tell games from apps it sends a new program's file name, folder name, product and company name, and which common game or app libraries are next to it. It never sends the full path.
 
 ## Credits
 

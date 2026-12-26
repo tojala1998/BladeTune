@@ -4,7 +4,10 @@
 $rc = $PSScriptRoot
 $hold = Join-Path $rc 'hold'
 Add-Type -AssemblyName System.Windows.Forms
+# one program at a time talks to the laptop: the watcher, the recorder and the app use the same lock
+$bhLock = New-Object System.Threading.Mutex($false, 'Local\BladeTuneDevice'); try { [void]$bhLock.WaitOne(5000) } catch { }
 $st = & (Join-Path $rc 'bhelper.exe') status 2>&1 | Out-String
+try { $bhLock.ReleaseMutex() } catch { }
 $now = @()
 if ($st -match 'Performance:\s*(\w+)') { $now += "Mode: $($Matches[1])" }
 if ($st -match 'CPU Boost:\s*(\w+)') { $now += "CPU: $($Matches[1])" }

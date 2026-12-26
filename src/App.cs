@@ -26,7 +26,12 @@ static partial class GameMode {
   static string Current() { return Has("active.txt") ? ReadOr(F("current-game.txt"), "") : ""; }           // the running game's name in the list
   static void WatchLog(string s) { try { File.AppendAllText(F("watcher.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss  ") + s + " (BladeTune window)\r\n"); } catch { } }
   static Brush B(string c) { Brush b = (Brush)new BrushConverter().ConvertFromString(c); b.Freeze(); return b; }
+  // one program at a time talks to the laptop: the watcher and the recorder use the same lock
   static string Run(string exe, string args) {
+    if (!exe.EndsWith("bhelper.exe", StringComparison.OrdinalIgnoreCase)) return RunNow(exe, args);
+    using (Mutex m = new Mutex(false, @"Local\BladeTuneDevice")) { bool own = false; try { try { own = m.WaitOne(5000); } catch (AbandonedMutexException) { own = true; } return RunNow(exe, args); } finally { if (own) m.ReleaseMutex(); } }
+  }
+  static string RunNow(string exe, string args) {
     try { ProcessStartInfo i = new ProcessStartInfo(exe, args); i.UseShellExecute = false; i.CreateNoWindow = true; i.RedirectStandardOutput = true; i.StandardOutputEncoding = Encoding.UTF8;
       using (Process p = Process.Start(i)) { string o = p.StandardOutput.ReadToEnd(); p.WaitForExit(8000); return o; } } catch { return ""; }
   }

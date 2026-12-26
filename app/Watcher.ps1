@@ -12,7 +12,7 @@
 # Uses bhelper.exe from stvnksslr/razer-laptop-tools (MIT). See the README for how to get it.
 #
 # Rules:
-#  - Game switching only acts on AC power (battery: see below).
+#  - Everything below is about AC power, unless it says battery.
 #  - A game on the list gets its own mode when it starts, whatever the mode was before. A game that is not on the list changes
 #    nothing; BladeTune.exe shows a popup to pick a mode, which is saved and applied at once. "ignore" in the list = not a game.
 #  - The list is read again whenever it changes, also while a game runs. Changes made in Synapse while playing are
@@ -88,9 +88,21 @@ function Write-Log([string]$msg) {
   } catch {}
 }
 
+# One program at a time talks to the laptop: watcher, recorder and app share this lock (two at once gave "Device error").
+$bhLock = New-Object System.Threading.Mutex($false, 'Local\BladeTuneDevice')
+function Invoke-Bh {
+  $own = $false
+  try {
+    try { $own = $bhLock.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $own = $true }
+    & $bhelper @args 2>&1
+  } finally { if ($own) { $bhLock.ReleaseMutex() } }
+}
 function Get-PerfMode {
-  $out = & $bhelper status 2>&1 | Out-String
-  if ($out -match 'Performance:\s*(\w+)') { return $Matches[1] }
+  for ($try = 1; $try -le 3; $try++) {   # a read sometimes fails; the Razer battery mode never gives a mode
+    $out = Invoke-Bh status 2>&1 | Out-String
+    if ($out -match 'Performance:\s*(\w+)') { return $Matches[1] }
+    if ($out -notmatch 'error') { break }; Start-Sleep -Milliseconds 400
+  }
   Write-Log ("could not read mode: " + ($out -replace '\s+',' ').Trim())
   return $null
 }
@@ -147,7 +159,7 @@ function Set-CurrentGame([string]$trigger) {
 function Get-Lift([string]$name) {
   if (-not (Test-OnAC)) { return '' }
   try { $f = ([IO.File]::ReadAllText($liftFile)).Trim() -split "`t" } catch { return '' }
-  if ($f.Count -ge 3 -and $f[0] -eq $name -and $f[1] -match '^(low|medium|high)$' -and $f[2] -match '^(low|medium|high)$') { return "$($f[1])/$($f[2])" }
+  if ($f.Count -ge 3 -and $f[0] -eq $name -and $f[1] -match '^(low|medium|high|boost)$' -and $f[2] -match '^(low|medium|high)$') { return "$($f[1])/$($f[2])" }
   return ''
 }
 function Add-Lift($p) {   # the higher of the game's own level and the extra one
@@ -161,7 +173,7 @@ function Set-Lift([string]$trigger) {
   $old = $script:gameProfile; $p = Get-GameProfile $trigger; if (-not $p -or $p.Kind -ne 'custom') { $script:usedLift = Get-Lift $old.Name; return }
   $new = Add-Lift $p; Write-Log "squeezed ($($p.Name)): CPU $($old.Cpu) -> $($new.Cpu), GPU $($old.Gpu) -> $($new.Gpu)$(if (-not $script:usedLift) { ' (quiet again)' })"
   $script:gameProfile = $new
-  if ($new.Cpu -ne $old.Cpu) { & $bhelper set cpu $new.Cpu 2>&1 | Out-Null }; if ($new.Gpu -ne $old.Gpu) { & $bhelper set gpu $new.Gpu 2>&1 | Out-Null }
+  if ($new.Cpu -ne $old.Cpu) { Invoke-Bh set cpu $new.Cpu 2>&1 | Out-Null }; if ($new.Gpu -ne $old.Gpu) { Invoke-Bh set gpu $new.Gpu 2>&1 | Out-Null }
   Confirm-PerfState 'Custom'
 }
 
@@ -190,7 +202,7 @@ function Start-GameMode([string]$trigger, [string]$word) {
     $want = if ($p.Kind -eq 'silent') { 'Silent' } else { 'Balanced' }
     if ($mode -eq $want) { Write-Log "$word ($trigger): listed as $want, already there"; return }
     Write-Log "$word ($trigger): $mode -> $want (listed)"
-    if ($mode -eq 'Custom') { & $bhelper set fan max disable 2>&1 | Out-Null }
+    if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
     $script:owned = $true; Set-PerfMode $want.ToLower(); Confirm-PerfState $want
   }
 }
@@ -244,7 +256,7 @@ function Set-ProfileLevels {
   $fan = if ($script:gameProfile.Fans -eq 'max') { 'enable' } else { 'disable' }
   foreach ($c in @(@('cpu', $script:gameProfile.Cpu), @('gpu', $script:gameProfile.Gpu), @('fan', 'max', $fan))) {
     for ($try = 1; $try -le 2; $try++) {
-      $out = & $bhelper set @c 2>&1 | Out-String
+      $out = Invoke-Bh set @c 2>&1 | Out-String
       if ($LASTEXITCODE -eq 0) { break }
       Write-Log ("  set {0} failed (try {1}): {2}" -f ($c -join ' '), $try, (($out -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim() -replace 'At [A-Z]:\\.*$',''))
       Start-Sleep -Milliseconds 400
@@ -253,7 +265,7 @@ function Set-ProfileLevels {
 }
 
 function Set-PerfMode([string]$mode) {
-  $out = & $bhelper set perf $mode 2>&1 | Out-String
+  $out = Invoke-Bh set perf $mode 2>&1 | Out-String
   Write-Log ("set perf {0}: {1}" -f $mode, ($out -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim())
   # after "set perf custom" the laptop reports GPU High but caps the GPU at 110 W
   # (tested: 110 W -> 145 W after setting the levels again), so the levels always follow the switch.
@@ -277,7 +289,7 @@ function Show-Toast([string]$title, [string]$text) {
 #   Custom + GPU High or Medium -> the enforced GPU limit must be within 5 W of "gpuWatts" in config.json
 #   Custom + a profile set by this script -> CPU level, GPU level and fans as the profile says
 function Test-PerfState([string]$want) {
-  $st = & $bhelper status 2>&1 | Out-String
+  $st = Invoke-Bh status 2>&1 | Out-String
   $mode = if ($st -match 'Performance:\s*(\w+)') { $Matches[1] } else { '?' }
   $cpu  = if ($st -match 'CPU Boost:\s*(\w+)') { $Matches[1] } else { '?' }
   $gpu  = if ($st -match 'GPU Boost:\s*(\w+)') { $Matches[1] } else { '?' }
@@ -306,14 +318,14 @@ function Confirm-PerfState([string]$want) {
   if (-not $p.Count) { Write-Log "  verified: $script:lastState"; return }
   Write-Log ("  not right (" + ($p -join '; ') + "), fixing")
   if ($want -eq 'Custom') {
-    if (($p -join ' ') -match 'mode is') { & $bhelper set perf custom 2>&1 | Out-Null }
+    if (($p -join ' ') -match 'mode is') { Invoke-Bh set perf custom 2>&1 | Out-Null }
     if ($script:gameProfile) { Set-ProfileLevels }
     else {   # Custom was picked by hand: put its own levels back in effect, change nothing else
-      $st = & $bhelper status 2>&1 | Out-String
-      if ($st -match 'CPU Boost:\s*(\w+)') { & $bhelper set cpu $Matches[1].ToLower() 2>&1 | Out-Null }
-      if ($st -match 'GPU Boost:\s*(\w+)') { & $bhelper set gpu $Matches[1].ToLower() 2>&1 | Out-Null }
+      $st = Invoke-Bh status 2>&1 | Out-String
+      if ($st -match 'CPU Boost:\s*(\w+)') { Invoke-Bh set cpu $Matches[1].ToLower() 2>&1 | Out-Null }
+      if ($st -match 'GPU Boost:\s*(\w+)') { Invoke-Bh set gpu $Matches[1].ToLower() 2>&1 | Out-Null }
     }
-  } else { & $bhelper set perf ($want.ToLower()) 2>&1 | Out-Null }
+  } else { Invoke-Bh set perf ($want.ToLower()) 2>&1 | Out-Null }
   Start-Sleep -Seconds 2
   $p = Test-PerfState $want
   if (-not $p.Count) { Write-Log "  fixed and verified: $script:lastState"; return }
@@ -333,7 +345,7 @@ function Set-PowerSourceMode([bool]$ac) {
     }
     if ($mode -eq 'Silent') { Write-Log "on battery: already Silent, leaving it"; $script:batteryOwned = $false; return }
     if ($mode -eq 'Custom') {
-      $fo = & $bhelper set fan max disable 2>&1 | Out-String
+      $fo = Invoke-Bh set fan max disable 2>&1 | Out-String
       Write-Log ("  max fans off: " + ($fo -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim())
     }
     Write-Log ("on battery: {0} -> Silent" -f $(if ($mode) { $mode } else { 'Razer battery mode' }))
@@ -347,7 +359,7 @@ function Set-PowerSourceMode([bool]$ac) {
       Write-Log "plugged in: game still running ($script:active), applying the game setup"; $script:active = $null
     } elseif ($mode -eq 'Balanced') { Write-Log "plugged in: already Balanced"; Confirm-PerfState 'Balanced' }
     else {
-      if ($mode -eq 'Custom') { & $bhelper set fan max disable 2>&1 | Out-Null }
+      if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
       Write-Log ("plugged in: {0} -> Balanced" -f $(if ($mode) { $mode } else { 'unknown mode' })); Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced'
     }
   }
@@ -359,6 +371,11 @@ function Set-StartMode {
   if (Test-Path $hold) { Write-Log "started plugged in: ON HOLD, not changing anything"; return }
   $mode = Get-PerfMode
   if (-not $mode) { Start-Sleep -Seconds 3; $mode = Get-PerfMode }   # a bad read right after sign-in gets a second try
+  if ($mode -eq 'Custom' -and $script:leftover) {   # the watcher was stopped while a game ran: its mode is still on, so the normal end of a game deals with it
+    Write-Log "started plugged in: still in the mode of $script:leftover"
+    $script:active = $script:leftover; $script:owned = $true; $script:lastSeen = Get-Date
+    try { Set-Content -Path $stateFile -Value $script:active -Encoding UTF8 } catch {}; return
+  }
   if ($mode -eq 'Balanced' -or $mode -eq 'Custom') { Write-Log "started plugged in: already $mode, leaving it"; return }
   Write-Log ("started plugged in: still in {0}" -f $(if ($mode) { $mode } else { 'an unknown (battery) mode' }))
   Set-PowerSourceMode $true
@@ -386,9 +403,10 @@ function Update-GameRoots {
 function Find-Trigger {
   Update-GameRoots
   $fallback = $null   # a game-folder program without a window (prefer the one with a window, i.e. the game itself)
+  $found = @()        # with two games open: the one in front, else the one already in use, else the first
   foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
     $name = $p.ProcessName
-    if ($name -match $CreativeNames) { return "creative app: $name" }
+    if ($name -match $CreativeNames) { $t = "creative app: $name"; $known = Get-GameProfile $t; if ($known -and $known.Kind -eq 'ignore') { continue }; return $t }
     $path = [BladeTuneWatcher.Shell]::ImagePath($p.Id)
     if (-not $path) { continue }
     $ignored = $false
@@ -400,12 +418,19 @@ function Find-Trigger {
         $ended = $false; try { $ended = $p.HasExited } catch {}   # Windows can keep listing a crashed game that has already ended
         if ($ended) { break }
         $win = $false; try { $win = $p.MainWindowHandle -ne [IntPtr]::Zero } catch {}
-        if ($win) { return "game: $path" }
-        if (-not $fallback) { $fallback = "game: $path" }
+        if ($win) { $found += "game: $path"; break }
+        $t = "game: $path"; $mine = $script:activeKey -and (Get-GameKey $t) -eq $script:activeKey   # of several, the game already in use
+        if (-not $fallback -or ($mine -and (Get-GameKey $fallback) -ne $script:activeKey)) { $fallback = $t }
         break
       }
     }
   }
+  if ($found.Count -gt 1) {
+    $front = "game: $([BladeTuneWatcher.Shell]::ForegroundPath())"
+    foreach ($t in $found) { if ($t -eq $front) { return $t } }
+    foreach ($t in $found) { if ($script:activeKey -and (Get-GameKey $t) -eq $script:activeKey) { return $t } }
+  }
+  if ($found.Count) { return $found[0] }
   if ($fallback) { return $fallback }
   $state = 0
   if ([BladeTuneWatcher.Shell]::SHQueryUserNotificationState([ref]$state) -eq 0 -and $state -eq 3) {
@@ -423,6 +448,7 @@ if (-not $created) { exit }
 if (-not (Test-Path $bhelper)) { Write-Log "bhelper.exe missing, stopping"; exit 1 }
 Write-Log "watcher started (pid $PID)"
 Set-CpuCap $false   # only does something after a crash or restart in the middle of a game on battery
+$leftover = try { ([IO.File]::ReadAllText($stateFile)).Trim([char]0xFEFF, "`r", "`n", ' ') } catch { '' }   # still there = stopped while a game ran
 Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
 
 $owned = $false        # true when this script switched to Custom
@@ -437,6 +463,7 @@ $usedList = $null      # the list's timestamp when the mode was applied
 $newName = $null; $newCount = 0   # a different game seen while a game runs (see below)
 $lastSeen = [datetime]::MinValue
 $usedLift = ''        # the extra levels in use (see Get-Lift)
+$held = $false; $heldAC = $null; $owed = $false   # hold is on; power source when it went on; a game closed meanwhile
 
 while ($true) {
   try {
@@ -448,6 +475,13 @@ while ($true) {
       $lastOnAC = $onAC
     }
     $trigger = Find-Trigger
+    # hold went off: catch up with what happened meanwhile (a game that still runs counts as a new start)
+    if (Test-Path $hold) { if (-not $held) { $held = $true; $heldAC = $onAC } }
+    elseif ($held) {
+      $held = $false; Write-Log 'hold is off'
+      if ($active -and $trigger) { $active = $null } elseif (-not $active -and ($owed -or $onAC -ne $heldAC)) { Set-PowerSourceMode $onAC }
+      $owed = $false
+    }
 
     if ($trigger) {
       $lastSeen = Get-Date
@@ -468,7 +502,7 @@ while ($true) {
         if ($key -ne $activeKey) {
           # another game took over without a gap: use its mode once it has been the one seen for 3 scans in a row
           if ($key -eq $newName) { $newCount++ } else { $newName = $key; $newCount = 1 }
-          if ($newCount -ge 3) { $activeKey = $key; $newName = $null; $newCount = 0; Set-CurrentGame $trigger; Start-GameMode $trigger 'now'; $usedList = $script:listTime }
+          if ($newCount -ge 3) { $activeKey = $key; $active = $trigger; $newName = $null; $newCount = 0; try { Set-Content -Path $stateFile -Value $trigger -Encoding UTF8 } catch {}; Set-CurrentGame $trigger; Start-GameMode $trigger 'now'; $usedList = $script:listTime }
         } else {
           $newName = $null; $newCount = 0
           [void](Get-ProfileList)
@@ -487,18 +521,18 @@ while ($true) {
       # always back to Balanced + normal fans when the last game closes,
       # even if Custom/Boost/max fans were set by hand in Synapse
       $mode = Get-PerfMode
-      if (Test-Path $hold) { Write-Log "end ($active): ON HOLD, leaving mode $mode as it is" }
+      if (Test-Path $hold) { Write-Log "end ($active): ON HOLD, leaving mode $mode as it is"; $owed = $owned -or $mode -eq 'Custom' }
       elseif (-not $onAC -and ($owned -or $mode -eq 'Custom')) {
-        if ($mode -eq 'Custom') { & $bhelper set fan max disable 2>&1 | Out-Null }
+        if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
         Write-Log "end ($active): on battery, $mode -> Silent"; if ($mode -ne 'Silent') { Set-PerfMode 'silent' }
         Confirm-PerfState 'Silent'
       }
-      elseif ($mode -eq 'Custom' -or ($owned -and $mode -eq 'Silent' -and $onAC)) {
+      elseif ($mode -eq 'Custom' -or ($owned -and $onAC -and (-not $mode -or $mode -eq 'Silent'))) {   # no mode = it could not be read: then what this script set counts
         # max fan can only be switched off while still in Custom, so do it first
         # ("set fan auto" only works in Balanced, and switching to Balanced sets auto fans anyway)
-        $fo = & $bhelper set fan max disable 2>&1 | Out-String
+        $fo = Invoke-Bh set fan max disable 2>&1 | Out-String
         Write-Log ("  max fans off: " + ($fo -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim())
-        Write-Log "end ($active): $mode -> Balanced"; Set-PerfMode 'balanced'
+        Write-Log ("end ($active): {0} -> Balanced" -f $(if ($mode) { $mode } else { 'unknown mode' })); Set-PerfMode 'balanced'
         Confirm-PerfState 'Balanced'
       } else { Write-Log "end ($active): mode is $mode, leaving it" }
       Set-CpuCap $false

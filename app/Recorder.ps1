@@ -358,8 +358,17 @@ public struct S { public byte Ac, Flag, Pct, Saver; public int Life, Full; }
 public static bool OnBattery() { S s; return GetSystemPowerStatus(out s) && s.Ac == 0; }
 '@
 
+# One program at a time talks to the laptop: watcher, recorder and app share this lock (two at once gave "Device error").
+$bhLock = New-Object System.Threading.Mutex($false, 'Local\BladeTuneDevice')
+function Invoke-Bh {
+  $own = $false
+  try {
+    try { $own = $bhLock.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $own = $true }
+    & $bhelper @args 2>&1
+  } finally { if ($own) { $bhLock.ReleaseMutex() } }
+}
 function Get-RazerMode {
-  $out = & $bhelper status 2>&1 | Out-String
+  for ($try = 1; $try -le 3; $try++) { $out = Invoke-Bh status 2>&1 | Out-String; if ($out -notmatch 'error') { break }; Start-Sleep -Milliseconds 400 }
   $m = if ($out -match 'Performance:\s*(\w+)') { $Matches[1] } else { '?' }
   if ($out -match 'CPU Boost:\s*(\w+)') { $m += " CPU $($Matches[1])" }
   if ($out -match 'GPU Boost:\s*(\w+)') { $m += " GPU $($Matches[1])" }
@@ -390,6 +399,19 @@ function Get-WheaCount([datetime]$since) {
   @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = $wheaIds; StartTime = $since } -ErrorAction SilentlyContinue).Count
 }
 
+# A game is on as long as the watcher says so AND the watcher is there: stopped or paused in the middle of a game, it can't say the game closed.
+function Test-GameOn {
+  if (-not (Test-Path $stateFile) -or (Test-Path (Join-Path $here 'pause'))) { return $false }
+  $m = $null; $on = $false; try { $on = [Threading.Mutex]::TryOpenExisting('Local\BladeTuneWatcher', [ref]$m) } catch { $on = $true }; if ($m) { $m.Dispose() }; return $on
+}
+# Every process that belongs to the game: also a helper, server or launcher of its own that draws nothing. Each process is looked at once.
+function Get-GameIds([string]$exe) {
+  $ids = @{}; foreach ($k in $script:pm.mine.Keys) { if ($script:pm.mine[$k]) { $ids[[int]$k] = 1 } }
+  $seen = @{}; foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+    $i = $p.Id; $seen[$i] = if ($script:idSeen.ContainsKey($i)) { $script:idSeen[$i] } else { Test-GameProcess $i $p.ProcessName $exe }; $p.Dispose(); if ($seen[$i]) { $ids[$i] = 1 } }
+  $script:idSeen = $seen; return ,[int[]]@($ids.Keys)
+}
+
 function Get-Label { if ($Label) { return $Label }; if (Test-Path $labelFile) { return ((Get-Content $labelFile -TotalCount 1) -as [string]).Trim() }; return '' }
 
 $header = 'time,game,label,razer_mode,fps,frametime_max_ms,fps_app,' +
@@ -401,7 +423,7 @@ $header = 'time,game,label,razer_mode,fps,frametime_max_ms,fps_app,' +
 function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [string]$path) {
   $label = Get-Label
   $start = Get-Date
-  $script:gameOnly = [bool]$exe; $script:gameDir = if ($path -match '^[A-Za-z]:\\.+\\') { $Matches[0] } else { '' }; $script:gameKey = if ($exe) { Get-GameKeyNow } else { '' }
+  $script:gameOnly = [bool]$exe; $script:gameDir = if ($path -match '^[A-Za-z]:\\.+\\') { $Matches[0] } else { '' }; $script:gameKey = if ($exe) { Get-GameKeyNow } else { '' }; $script:idSeen = @{}
   $keys = @{}; $screen = ''; $fpsRows = 0; $busyRows = 0; $warned = $false; $modeDue = 0; $chipDone = $false
   $listTime = (Get-Item -LiteralPath $listFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; $liftTime = $null
   Invoke-Sensors 'Start'; Reset-Pm -Full; $script:hwMap = $null
@@ -422,11 +444,12 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
       $now = Get-Date
       $g = (& nvidia-smi "--query-gpu=$gpuFields" --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ',\s*'
       $hw = Get-HwValues
-      if ($exe) { $k = Get-GameKeyNow; if ($k -and $k -ne $script:gameKey) { $script:gameKey = $k; $script:pm.mine = @{} } }   # another game took over
+      if ($exe) { $k = Get-GameKeyNow; if ($k -and $k -ne $script:gameKey) { $script:gameKey = $k; $script:pm.mine = @{}; $script:idSeen = @{}   # another game took over
+        $t = Get-Trigger; if ($t) { $exe = Split-Path $t -Leaf; $script:gameDir = if ($t -match '^[A-Za-z]:\\.+\\') { $Matches[0] } else { '' } } } }
       if ($script:gameKey) { $keys[$script:gameKey] = 1 }
       $pmr = Read-Pm $exe
       # what every program uses, as in Task Manager: the game's own share and everything else's (processor and RTX)
-      $load = '', '', '', '', '', ''; if ($exe) { try { $ids = [int[]]@($script:pm.mine.Keys | Where-Object { $script:pm.mine[$_] }); $l = [BladeTuneRec.Procs]::Cpu($ids); $gl = [BladeTuneRec.Procs]::Gpu($ids)
+      $load = '', '', '', '', '', ''; if ($exe) { try { $ids = Get-GameIds $exe; $l = [BladeTuneRec.Procs]::Cpu($ids); $gl = [BladeTuneRec.Procs]::Gpu($ids)
         if ($l) { $load[0] = F $l.Game; $load[1] = F $l.Other; if ($l.TopPct -ge 2) { $load[2] = '{0} {1:0}%' -f $l.Top, $l.TopPct }; if ($gl) { $load[3] = F $gl.Game; $load[4] = F $gl.Other; if ($gl.TopPct -ge 2) { $load[5] = '{0} {1:0}%' -f $gl.Top, $gl.TopPct } } } } catch { } }
       if (($n % 5) -eq 0 -and (-not $screen -or -not $exe -or (Test-GameProcess ([BladeTuneRec.Win]::Front()) '' $exe))) { $s = [BladeTuneRec.Win]::Screen(); if ($s) { $screen = $s } }
       $v = @{}; $coreMax = 0.0; $zones = @()
@@ -537,15 +560,20 @@ if ($Now) {
   exit
 }
 
+# what the watcher found, without its first words ("game: ", "full-screen: "); a creative app comes without .exe
+function Get-Trigger {
+  $t = ((Get-Content $stateFile -TotalCount 1 -ErrorAction SilentlyContinue) -as [string]); $name = $t -replace '^[^:]+:\s+', ''
+  if ($t -like 'creative app: *') { "$name.exe" } else { $name }
+}
 $created = $false
 $mutex = New-Object Threading.Mutex($true, 'Local\BladeTuneRecorder', [ref]$created)
 if (-not $created) { exit }
 while ($true) {
-  if (Test-Path $stateFile) {
-    $trigger = ((Get-Content $stateFile -TotalCount 1 -ErrorAction SilentlyContinue) -as [string]) -replace '^\w[\w ]*:\s*', ''
+  if (Test-GameOn) {
+    $trigger = Get-Trigger
     $exe  = Split-Path $trigger -Leaf
     $game = Get-GameKeyNow; if (-not $game) { $game = if ($exe) { [IO.Path]::GetFileNameWithoutExtension($exe) } else { 'game' } }   # the name in the mode list, not the launcher's
-    try { Start-Session $game $exe { Test-Path $stateFile } $trigger } catch { Add-Content (Join-Path $root 'recorder-errors.log') ("{0:u} {1}" -f (Get-Date), $_) }
+    try { Start-Session $game $exe { Test-GameOn } $trigger } catch { Add-Content (Join-Path $root 'recorder-errors.log') ("{0:u} {1}" -f (Get-Date), $_) }
   }
   Start-Sleep -Seconds 2
 }

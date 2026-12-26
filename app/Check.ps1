@@ -29,7 +29,10 @@ if ($ps.PowerLineStatus -eq 'Online') { Show-Row PASS 'Power' ("charger connecte
 else { Show-Row FAIL 'Power' 'ON BATTERY: results will be much lower' }
 
 # --- Razer state ---
+# one program at a time talks to the laptop: the watcher, the recorder and the app use the same lock
+$bhLock = New-Object System.Threading.Mutex($false, 'Local\BladeTuneDevice'); try { [void]$bhLock.WaitOne(5000) } catch { }
 $st = & $bhelper status 2>&1 | Out-String
+try { $bhLock.ReleaseMutex() } catch { }
 $mode = if ($st -match 'Performance:\s*(\w+)') { $Matches[1] } else { '?' }
 $cpu  = if ($st -match 'CPU Boost:\s*(\w+)') { $Matches[1] } else { '-' }
 $gpu  = if ($st -match 'GPU Boost:\s*(\w+)') { $Matches[1] } else { '-' }
