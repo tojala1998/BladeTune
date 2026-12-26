@@ -253,11 +253,19 @@ function Reset-Pm([switch]$Full) {   # a restarted PresentMon file keeps the fra
   $script:pm = @{ pos = 0L; rest = ''; enc = $null; iApp = -1; iFt = -1; iPid = -1; all = $keep; mine = @{} } }
 
 # Is this process the game (or part of it)? Yes if it runs from the detected program's folder or from the listed game's folder.
+# Same file name, other folder: that is a second copy (test copies of a build ran while the game was played and were counted as the game),
+# unless Windows shows the game itself under another path than the watcher does (a link) or doesn't show it at all (anti-cheat).
 function Test-GameProcess([int]$id, [string]$name, [string]$exe) {
-  if ($exe -and $name -ieq $exe) { return $true }
-  $p = [BladeTuneRec.Win]::Path($id); if (-not $p) { return $false }
+  $p = [BladeTuneRec.Win]::Path($id); $same = $exe -and $name -ieq $exe; if (-not $p) { return $same }
+  if ($p -match '\\(\.?venv|node_modules|CMakeFiles)\\|\\(cmake|ninja)\.exe$') { return $false }   # build tools inside the game's folder
   if ($script:gameDir -and $p.StartsWith($script:gameDir, [StringComparison]::OrdinalIgnoreCase)) { return $true }
-  return [bool]($script:gameKey -and $p.IndexOf("\$($script:gameKey)\", [StringComparison]::OrdinalIgnoreCase) -ge 0)
+  if ($script:gameKey -and $p.IndexOf("\$($script:gameKey)\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  return ($same -and -not (Test-GamePathShown $exe))
+}
+function Test-GamePathShown([string]$exe) {
+  if (-not $script:gameDir) { return $false }; if ($script:pathShown -eq $script:gameDir) { return $true }
+  foreach ($q in [Diagnostics.Process]::GetProcessesByName(($exe -replace '\.exe$', ''))) { if ([BladeTuneRec.Win]::Path($q.Id) -ieq ($script:gameDir + $exe)) { $script:pathShown = $script:gameDir }; $q.Dispose() }
+  return $script:pathShown -eq $script:gameDir
 }
 # Another program's window is in front: many games slow themselves down then (Jump King: 47 instead of 59 FPS), so it doesn't count as play.
 function Test-OtherInFront([string]$exe) { $f = [BladeTuneRec.Win]::Front(); if (-not [BladeTuneRec.Win]::Path($f)) { return $false }; -not (Test-GameProcess $f '' $exe) }
