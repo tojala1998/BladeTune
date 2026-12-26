@@ -1,0 +1,28 @@
+# One performance mode per game. Watcher.ps1 sets it when the game starts and goes back to Balanced when it closes.
+# Edit and save any time; it takes effect within about 2 seconds, even while the game is running.
+#
+# [modes]  Name = CPU low/medium/high/boost, GPU low/medium/high, fans max/auto
+# [games]  Game = Mode.  The game is its folder name (as in steamapps\common) or its program name without .exe.
+#          Besides the modes below you can use Balanced, Silent, or ignore (not a game).
+# A game that is not here changes nothing and brings up the popup. Autotune changes these lines too.
+
+[modes]
+Full      = CPU high, GPU high, fans max
+CPU heavy = CPU high, GPU medium, fans max
+CPU bound = CPU high, GPU low, fans max
+GPU heavy = CPU medium, GPU high, fans max
+GPU bound = CPU low, GPU high, fans max
+Light     = CPU medium, GPU low, fans auto
+Low       = CPU low, GPU low, fans auto
+
+[games]
+Adobe apps                               = Full
+Cyberpunk 2077                           = Full
+ELDEN RING                               = Full
+Red Dead Redemption 2                    = Full
+Cities_Skylines                          = CPU bound
+Crusader Kings III                       = CPU bound
+PortalRTX                                = GPU heavy
+Celeste                                  = Light
+Portal 2                                 = Light
+Undertale                                = Light

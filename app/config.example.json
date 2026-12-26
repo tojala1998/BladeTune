@@ -1,0 +1,9 @@
+{
+  "laptop": "Razer Blade 16 (2023), Core i9-13950HX, RTX 4090 Laptop GPU (16 GB), 32 GB RAM",
+  "screens": "2560x1600 at 240 Hz",
+  "gpuWatts": { "low": 110, "medium": 130, "high": 145 },
+  "gameFolders": [],
+  "ignoreFolders": [],
+  "fixGraphicsChip": true,
+  "claude": "auto"
+}

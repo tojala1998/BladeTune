@@ -1,0 +1,115 @@
+# BladeTune
+
+Gives every game on a Razer Blade its own performance mode, and works out the right one while you play.
+
+![The Now page: the mode for the running game and live readings](docs/now.png)
+
+*Sample readings.*
+
+Synapse has one Custom setting for everything. BladeTune keeps a list with a mode per game: it sets the CPU level, GPU level and fans when a game starts, and goes back to Balanced when it closes. While you play it records temperatures, power and FPS, and turns a level down when the game doesn't need it or up when the game is held back.
+
+**Tested on one laptop:** a Razer Blade 16 (2023, RZ09-0483U) with an RTX 4090, Windows 11. Other Blades only work if [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools) supports them, and their power limits will differ. It changes power and fan settings through an unofficial tool, so use it at your own risk. Not affiliated with Razer.
+
+## What it does
+
+- **A mode per game.** A new game brings up a small popup to pick one. Ctrl+Alt+Shift+P opens the same menu during a game.
+- **Autotune.** After enough real play (menus, videos and idle time don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. After about 45 minutes without a reason to change, the mode is final.
+- **Battery.** Unplugged, the laptop goes to Silent. Games still ask for their own mode and get what the battery can give.
+- **An app** with live readings, the game list, what autotune did and why, battery settings, and a history to compare sessions.
+- **Claude lookups (optional, off by default).** With [Claude Code](https://claude.com/claude-code) installed and signed in, it can look up how a game runs and suggest a mode. This sends the game's name and your laptop model, and uses your own plan.
+
+![The Games page: one mode per game](docs/games.png)
+
+| Mode | CPU | GPU | Fans | For games that |
+|---|---|---|---|---|
+| Full | high | high | max | need everything |
+| CPU heavy | high | medium | max | lean on the CPU |
+| CPU bound | high | low | max | are held back by the CPU only |
+| GPU heavy | medium | high | max | lean on the GPU |
+| GPU bound | low | high | max | are held back by the GPU only |
+| Light | medium | low | auto | are easy to run |
+| Low | low | low | auto | are very easy to run |
+
+You can also use Balanced, Silent or `ignore` (not a game). The levels can be changed on the Settings page.
+
+## Install
+
+Needs Windows 11, an NVIDIA GPU and .NET Framework 4 (part of Windows).
+
+1. Download this repository and put it where it can stay, for example `C:\Tools\BladeTune`.
+2. Get `bhelper.exe` from [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools/releases) (made and tested with v0.8.2) and put it in the `app` folder. Run `app\bhelper.exe status`: it should show your performance mode.
+   If it says a 2023 Blade 16 is not supported, the letter at the end of the model number is probably different from the one it knows. `setup\Patch-Bhelper.ps1` makes a copy with yours; read the top of that file first.
+3. In PowerShell, in the BladeTune folder:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File Install.ps1
+   ```
+
+   This builds `BladeTune.exe` from the source and starts it. No admin rights needed.
+4. For FPS, temperatures and autotune, install the two sensor tools:
+
+   ```powershell
+   winget install Intel.PresentMon.Console
+   ```
+   ```powershell
+   winget install REALiX.HWiNFO
+   ```
+
+   Then run this once in an **admin** PowerShell:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File setup\Setup-Sensors-Admin.ps1
+   ```
+5. Optional, for longer battery life: `setup\Setup-Battery-Caps-Admin.ps1` (admin) limits CPU and GPU clocks on battery.
+
+Synapse can stay installed. Changes you make there during a game are left alone until the game closes.
+
+## Settings
+
+Most are on the app's Settings page. `app\config.json` has the rest:
+
+| Name | What it is |
+|---|---|
+| `gpuWatts` | What your GPU may draw at each level, plugged in. Set these for your laptop: the checks and autotune use them. `nvidia-smi -q -d POWER` shows the current limit |
+| `laptop`, `screens` | Filled in by the installer. Only used in Claude lookups |
+| `gameFolders` | Extra game folders for the first start. After that, use the Settings page |
+| `ignoreFolders` | Folders that never count as games |
+| `fixGraphicsChip` | If a game runs on the Intel graphics by mistake, set it to use the NVIDIA chip from the next start |
+| `claude` | `auto`, or the full path to `claude.exe` |
+
+## Undervolting or benchmarking
+
+Turn on **Pause changes** (or run `app\Toggle-Hold.ps1`) so the mode never changes during a test, and give the run a name under **Test label** to compare it in History. `app\Check.ps1` shows what the hardware is really doing before you start.
+
+## Remove it
+
+If you ran the admin setups, undo them first in an admin PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup\Setup-Battery-Caps-Admin.ps1 -Undo
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File setup\Setup-Sensors-Admin.ps1 -Undo
+```
+
+Then:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Uninstall.ps1
+```
+
+Your settings and recordings stay in the `app` folder until you delete it.
+
+## Privacy
+
+Recordings, logs and the game list stay on your PC and are left out of git. "Last input" only records how long ago a key, mouse or controller was used, never which one. Nothing goes online unless you turn on Claude lookups.
+
+## Credits
+
+BladeTune doesn't include these programs; you install them yourself.
+
+- [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools) by stvnksslr (MIT): `bhelper.exe`, which talks to the laptop
+- [PresentMon](https://github.com/GameTechDev/PresentMon) by Intel (MIT): frame times
+- [HWiNFO](https://www.hwinfo.com/): temperatures, voltages and power. The free version is for personal use
+
+Written with [Claude Code](https://claude.com/claude-code). [MIT license](LICENSE).

@@ -1,0 +1,29 @@
+# built or downloaded
+*.exe
+# yours: settings, game list, what it learned, logs and recordings
+app/config.json
+app/game-profiles.txt
+app/*.bak
+app/*.log
+app/*.log.old
+app/active.txt
+app/current-game.txt
+app/apply-now
+app/hold
+app/pause
+app/learn-off
+app/game-learned.txt
+app/game-live.txt
+app/game-suggestions.txt
+app/known-programs.txt
+app/steam-known.txt
+app/lookup/
+app/welcomed
+app/hotkey.txt
+app/game-folders.txt
+app/battery-games-off
+app/cpu-cap-lifted.txt
+app/toasts-off
+app/claude-on
+app/startup-off/
+app/recordings/
