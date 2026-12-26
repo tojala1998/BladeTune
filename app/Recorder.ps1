@@ -125,14 +125,47 @@ namespace BladeTuneRec { public static class Win {
     try { for (int n = 0; n < 4; n++) { int[] j = new int[13]; j[0] = 52; j[1] = 255; if (joyGetPosEx(n, j) != 0) continue;    // pads Windows does not show as Xbox controllers
       int[] w = joyWas[n]; joyWas[n] = j;                                 // only a CHANGE counts: keyboards and mice can be listed here too, with fixed values
       if (w != null && (j[8] != w[8] || j[10] != w[10] || Math.Abs(j[2] - w[2]) > 3000 || Math.Abs(j[3] - w[3]) > 3000)) lastPad = now; } } catch { }
+    Pad.Want(); if (Pad.Last > lastPad) lastPad = Pad.Last;
     int[] l = { 8, 0 }; int age = GetLastInputInfo(l) ? now - l[1] : int.MaxValue; return Math.Max(0, Math.Min(age, now - lastPad)) / 1000.0; }
   public static int Front() { int p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
   public static string Screen() {   // the screen the front window is on, e.g. 2560x1440@120
     byte[] i = new byte[104]; i[0] = 104; if (!GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), 2), i)) return "";
     string dev = Encoding.Unicode.GetString(i, 40, 64); int z = dev.IndexOf((char)0); if (z >= 0) dev = dev.Substring(0, z);
     byte[] m = new byte[220]; m[68] = 220; if (!EnumDisplaySettingsW(dev, -1, m)) return "";
-    return BitConverter.ToInt32(m, 172) + "x" + BitConverter.ToInt32(m, 176) + "@" + BitConverter.ToInt32(m, 184); }
-} }
+    return BitConverter.ToInt32(m, 172) + "x" + BitConverter.ToInt32(m, 176) + "@" + BitConverter.ToInt32(m, 184); }}
+  // PlayStation pads (DualShock 4, DualSense, DualSense Edge). Once Steam or a game switches them to Sony's own data format, XInput and winmm
+  // see nothing, so their reports are read directly. Only WHEN something was pressed is kept, never what. Runs while a game is recorded.
+  public static class Pad {
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out int n, ref Guid g, string id, int f);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, char[] b, int n, int f);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string p, uint a, int s, IntPtr x, int d, int f, IntPtr t);
+    [DllImport("kernel32.dll")] static extern bool ReadFile(IntPtr h, byte[] b, int n, out int got, IntPtr o);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("hid.dll")] static extern bool HidD_FlushQueue(IntPtr h);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr p);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr p);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr p, short[] c);
+    public static volatile int Last = Environment.TickCount - 86400000; public static volatile int Reports; static volatile int wanted; static System.Threading.Thread run;
+    public static void Want() { wanted = Environment.TickCount; if (run != null && run.IsAlive) return; run = new System.Threading.Thread(Loop); run.IsBackground = true; run.Start(); }
+    static bool Wanted { get { return Environment.TickCount - wanted < 15000; } }
+    static string Find() {
+      Guid g = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030"); int n; if (CM_Get_Device_Interface_List_SizeW(out n, ref g, null, 0) != 0 || n < 2) return null; char[] b = new char[n]; if (CM_Get_Device_Interface_ListW(ref g, null, b, n, 0) != 0) return null;
+      foreach (string p in new string(b).Split((char)0)) if (System.Text.RegularExpressions.Regex.IsMatch(p, "vid[_&](0002)?054c.pid[_&](0ce6|0df2|05c4|09cc)", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !System.Text.RegularExpressions.Regex.IsMatch(p, "mi_0[0-2]", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return p; return null; }
+    static void Loop() {
+      while (Wanted) { try { string p = Find(); if (p != null) Read(p); } catch { } System.Threading.Thread.Sleep(3000); } }
+    static void Read(string path) {
+      IntPtr h = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (h == new IntPtr(-1)) return;
+      try { IntPtr d; short[] caps = new short[32]; if (!HidD_GetPreparsedData(h, out d)) return; HidP_GetCaps(d, caps); HidD_FreePreparsedData(d); byte[] r = new byte[Math.Max((int)caps[2], 64)]; int got;
+        bool ds4 = System.Text.RegularExpressions.Regex.IsMatch(path, "05c4|09cc", System.Text.RegularExpressions.RegexOptions.IgnoreCase), wireless = path.IndexOf("00001124", StringComparison.Ordinal) >= 0;
+        while (Wanted && ReadFile(h, r, r.Length, out got, IntPtr.Zero)) {                  // the pad sends hundreds of reports a second: look at about 50
+          int s = -1, l2 = 0, b = 0;                                                        // where the sticks, the triggers and the buttons are
+          if (r[0] == 0x31 && !ds4) { s = 2; l2 = 6; b = 9; } else if (r[0] == 0x11 && ds4) { s = 3; l2 = 10; b = 7; }
+          else if (r[0] == 1 && (ds4 || wireless)) { s = 1; l2 = 8; b = 5; } else if (r[0] == 1) { s = 1; l2 = 5; b = 8; }
+          if (s > 0) { Reports++; bool on = r[l2] > 30 || r[l2 + 1] > 30 || (r[b] & 15) < 8 || (r[b] >> 4) != 0 || r[b + 1] != 0; for (int k = 0; k < 4; k++) if (Math.Abs(r[s + k] - 128) > 35) on = true; if (on) Last = Environment.TickCount; }
+          System.Threading.Thread.Sleep(20); HidD_FlushQueue(h); }
+      } finally { CloseHandle(h); } }
+  }
+}
 '@
 
 # readings we want: name -> (type, label regex, sensor regex, how to combine)   types: 1 temp, 2 volt, 3 fan, 5 power, 6 clock, 8 other
@@ -191,6 +224,8 @@ function Test-GameProcess([int]$id, [string]$name, [string]$exe) {
   if ($script:gameDir -and $p.StartsWith($script:gameDir, [StringComparison]::OrdinalIgnoreCase)) { return $true }
   return [bool]($script:gameKey -and $p.IndexOf("\$($script:gameKey)\", [StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
+# Another program's window is in front: many games slow themselves down then (Jump King: 47 instead of 59 FPS), so it doesn't count as play.
+function Test-OtherInFront([string]$exe) { $f = [BladeTuneRec.Win]::Front(); if (-not [BladeTuneRec.Win]::Path($f)) { return $false }; -not (Test-GameProcess $f '' $exe) }
 function Get-GameKeyNow { try { return ([IO.File]::ReadAllText($keyFile)).Trim([char]0xFEFF, "`r", "`n", ' ') } catch { return '' } }
 function Show-Toast([string]$title, [string]$text) {
   if (Test-Path (Join-Path $here 'toasts-off')) { return }   # Notifications off in BladeTune
@@ -213,7 +248,7 @@ function Test-WrongGpu([string]$game) {
     $s = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -SampleInterval 2 -MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples
     foreach ($id in @($script:pm.mine.Keys | Where-Object { $script:pm.mine[$_] })) {
       $intel = 0.0; $nv = 0.0; foreach ($c in $s) { if ($c.InstanceName -match "^pid_${id}_luid_(0x\w+?_0x\w+?)_") { if ($chip[$Matches[1]] -eq 32902) { $intel += $c.CookedValue } elseif ($chip[$Matches[1]] -eq 4318) { $nv += $c.CookedValue } } }
-      if ($intel -lt 10 -or $nv -ge 3) { continue }
+      if ($intel -lt 60 -or $nv -ge 3) { continue }   # only when the Intel chip is really working hard: a light game (Jump King, 16%) runs fine there and saves battery
       $path = [BladeTuneRec.Win]::Path([int]$id); if (-not $path) { continue }
       $key = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'; if (-not (Test-Path $key)) { [void](New-Item $key -Force) }
       $old = (Get-Item $key).GetValue($path); if ("$old" -match 'GpuPreference=[12]') { return }
@@ -396,12 +431,13 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
       if ($lt -ne $listTime) { $listTime = $lt; $modeDue = $n + 5 }                 # a mode was picked: read the new one shortly after
       if ($n % 60 -eq 0 -or $n -eq 8 -or ($modeDue -and ($n -eq $modeDue -or $n -eq $modeDue + 6))) { $mode = Get-RazerMode }
 
+      $played = [BladeTuneRec.Win]::InputAge(); if ($exe -and $played -lt 999 -and (Test-OtherInFront $exe)) { $played = 999 }
       $w.WriteLine((Csv @(
         $now.ToString('yyyy-MM-dd HH:mm:ss'), $game, $label, ($mode + $(if ([BladeTuneRec.Power]::OnBattery()) { ' (battery)' })), (F $pmr.fps), (F $pmr.ftmax), $pmr.app,
         (F $v.util), (F $v.mhz 0), (F $coreMax 0), (F $hw.cpu_eff_mhz 0), (F $v.limit), (F $v.flags 0), $hw.cpu_throttle, (F $v.pkg), (F $v.pp0), (F $v.pp1), (F $hw.cpu_pl1 0), (F $hw.cpu_pl2 0),
         (F $hw.cpu_pkg_temp), (F $hw.cpu_core_max), (F $hw.cpu_vid_max 3), (F $hw.cpu_vcore 3),
         $g[0], (F $hw.gpu_hotspot), (F $hw.gpu_memjunc), (F $hw.gpu_core_v 3), $g[1], $g[2], $g[3], $g[4], $g[5], $g[6], $g[7], $reasons,
-        $hw.fans_rpm, (F $zones[0]), (F $zones[1]), $whea, $script:gameKey, $screen, (F ([BladeTuneRec.Win]::InputAge())))))
+        $hw.fans_rpm, (F $zones[0]), (F $zones[1]), $whea, $script:gameKey, $screen, (F $played))))
       $w.Flush()
 
       # live tuning (GameLearn.cs): looks at the last minutes and may try another mode for this game

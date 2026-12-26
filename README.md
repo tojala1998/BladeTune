@@ -13,7 +13,7 @@ Synapse has one Custom setting for everything. BladeTune keeps a list with a mod
 ## What it does
 
 - **A mode per game.** A new game brings up a small popup to pick one. Ctrl+Alt+Shift+P opens the same menu during a game.
-- **Autotune.** After enough real play (menus, videos and idle time don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. After about 45 minutes without a reason to change, the mode is final.
+- **Autotune.** After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. After about 45 minutes without a reason to change, the mode is final. Games that run on the Intel graphics are judged by FPS and the processor only.
 - **Battery.** Unplugged, the laptop goes to Silent. Games still ask for their own mode and get what the battery can give.
 - **An app** with live readings, the game list, what autotune did and why, battery settings, and a history to compare sessions.
 - **Claude lookups (optional, off by default).** With [Claude Code](https://claude.com/claude-code) installed and signed in, it can look up how a game runs and suggest a mode. This sends the game's name and your laptop model, and uses your own plan.
