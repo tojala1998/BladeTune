@@ -88,6 +88,8 @@ Most are on the app's Settings page. `app\config.json` has the rest:
 
 Turn on **Pause changes** (or run `app\Toggle-Hold.ps1`) so the mode never changes during a test, and give the run a name under **Test label** to compare it in History. `app\Check.ps1` shows what the hardware is really doing before you start.
 
+**An undervolt or overclock, on the CPU or GPU, can cause unexpected results.** BladeTune can't tell that you changed one, so what autotune learned before may no longer fit. Choose "Tune again" for your games after a change.
+
 ## Remove it
 
 If you ran the admin setups, undo them first in an admin PowerShell:
