@@ -39,6 +39,7 @@ $stateFile = Join-Path $here 'active.txt'
 $bhelper   = Join-Path $here 'bhelper.exe'
 $keyFile   = Join-Path $here 'current-game.txt'     # the running game's name in the mode list
 $listFile  = Join-Path $here 'game-profiles.txt'
+$liftFile  = Join-Path $here 'squeezed.txt'   # there while a game gets extra power because another program is busy
 $learnApp  = Join-Path $here 'BladeTune.exe'
 $config    = try { Get-Content -LiteralPath (Join-Path $here 'config.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
 $inv       = [Globalization.CultureInfo]::InvariantCulture
@@ -133,6 +134,39 @@ namespace BladeTuneRec { public static class Win {
     string dev = Encoding.Unicode.GetString(i, 40, 64); int z = dev.IndexOf((char)0); if (z >= 0) dev = dev.Substring(0, z);
     byte[] m = new byte[220]; m[68] = 220; if (!EnumDisplaySettingsW(dev, -1, m)) return "";
     return BitConverter.ToInt32(m, 172) + "x" + BitConverter.ToInt32(m, 176) + "@" + BitConverter.ToInt32(m, 184); }}
+  // Processor and graphics use per program since the last call, in % (as in Task Manager). Reads the same lists Task Manager does, needs no admin rights
+  // and opens no program, so it works for every game.
+  public static class Procs {
+    [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int what, IntPtr buf, int size, out int need);
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    public class Use { public double Game, Other, TopPct; public string Top = ""; }
+    static System.Collections.Generic.Dictionary<int, long> was = new System.Collections.Generic.Dictionary<int, long>(); static System.Collections.Generic.Dictionary<int, string> names = new System.Collections.Generic.Dictionary<int, string>(); static long wasBusy, wasAll; static int size = 1 << 20;
+    static void Best(System.Collections.Generic.Dictionary<string, double> by, Use u) { foreach (System.Collections.Generic.KeyValuePair<string, double> k in by) if (k.Value > u.TopPct) { u.TopPct = k.Value; u.Top = k.Key; } }
+    public static Use Cpu(int[] game) {
+      long i, k, u; if (!GetSystemTimes(out i, out k, out u)) return null; long all = k + u, busy = all - i, dAll = all - wasAll, dBusy = busy - wasBusy; bool first = wasAll == 0;
+      System.Collections.Generic.Dictionary<int, long> now = new System.Collections.Generic.Dictionary<int, long>(); System.Collections.Generic.Dictionary<string, double> by = new System.Collections.Generic.Dictionary<string, double>(); long mine = 0; bool known = false; names.Clear(); IntPtr b = IntPtr.Zero;
+      try { int need, r; do { b = Marshal.AllocHGlobal(size); r = NtQuerySystemInformation(5, b, size, out need); if (r == unchecked((int)0xC0000004)) { Marshal.FreeHGlobal(b); b = IntPtr.Zero; size = need + (1 << 18); } else if (r != 0) return null; } while (r != 0);
+        for (long p = b.ToInt64(); ; ) { IntPtr q = new IntPtr(p); int id = (int)Marshal.ReadInt64(q, 80); long t = Marshal.ReadInt64(q, 40) + Marshal.ReadInt64(q, 48), w; int len = Marshal.ReadInt16(q, 56); IntPtr s = Marshal.ReadIntPtr(q, 64);
+          if (id != 0) { string n = s == IntPtr.Zero ? "System" : Marshal.PtrToStringUni(s, len / 2); if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4); names[id] = n; now[id] = t; bool had = was.TryGetValue(id, out w); long d = had && t >= w ? t - w : had ? 0 : t;
+            if (Array.IndexOf(game, id) >= 0) { mine += d; if (had) known = true; } else if (dAll > 0) { double x; by.TryGetValue(n, out x); by[n] = x + 100.0 * d / dAll; } }
+          int next = Marshal.ReadInt32(q, 0); if (next == 0) break; p += next; }
+      } finally { if (b != IntPtr.Zero) Marshal.FreeHGlobal(b); }
+      was = now; wasAll = all; wasBusy = busy; if (first || !known || dAll <= 0) return null;
+      Use o = new Use(); o.Game = 100.0 * mine / dAll; o.Other = Math.Max(0, 100.0 * dBusy / dAll - o.Game); Best(by, o); return o; }
+    // the graphics chip that is not Intel's: found once in the list Windows keeps of them
+    static string chip; static System.Collections.Generic.Dictionary<string, long> gpuWas; static long gpuAt;
+    static string Chip() { if (chip != null) return chip; chip = ""; try { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\DirectX")) foreach (string n in k.GetSubKeyNames()) using (Microsoft.Win32.RegistryKey a = k.OpenSubKey(n)) { object v = a.GetValue("VendorId"), l = a.GetValue("AdapterLuid"); if (v != null && l != null && Convert.ToInt64(v) == 0x10DE) { long x = Convert.ToInt64(l); chip = string.Format("luid_0x{0:x8}_0x{1:x8}_", (int)(x >> 32), (uint)(x & 0xffffffff)); } } } catch { } return chip; }
+    public static Use Gpu(int[] game) {      // call Cpu first: it knows the names
+      if (Chip() == "") return null; System.Collections.Generic.Dictionary<string, long> now = new System.Collections.Generic.Dictionary<string, long>(); long at = System.Diagnostics.Stopwatch.GetTimestamp();
+      System.Diagnostics.InstanceDataCollection c = new System.Diagnostics.PerformanceCounterCategory("GPU Engine").ReadCategory()["Running Time"]; if (c == null) return null;
+      foreach (string n in c.Keys) { string s = n.ToLowerInvariant(); if (s.IndexOf(chip, StringComparison.Ordinal) >= 0 && System.Text.RegularExpressions.Regex.IsMatch(s, "engtype_(3d|compute|cuda|graphics)")) now[s] = c[n].RawValue; }
+      if (now.Count == 0) { chip = null; gpuWas = null; return null; }      // the chip got a new number (a driver update): look it up again next time
+      System.Collections.Generic.Dictionary<string, long> old = gpuWas; double span = (at - gpuAt) * 1e7 / System.Diagnostics.Stopwatch.Frequency; gpuWas = now; gpuAt = at; if (old == null || span <= 0) return null;
+      System.Collections.Generic.Dictionary<string, double> mine = new System.Collections.Generic.Dictionary<string, double>(), rest = new System.Collections.Generic.Dictionary<string, double>(), by = new System.Collections.Generic.Dictionary<string, double>();
+      foreach (System.Collections.Generic.KeyValuePair<string, long> k in now) { long w; if (!old.TryGetValue(k.Key, out w)) w = 0; double x = 100.0 * Math.Max(0, k.Value - w) / span, y; if (x <= 0) continue; int id = int.Parse(System.Text.RegularExpressions.Regex.Match(k.Key, @"pid_(\d+)").Groups[1].Value); string nm, eng = k.Key.Substring(k.Key.IndexOf("_eng_")); if (!names.TryGetValue(id, out nm)) nm = "?";
+        if (Array.IndexOf(game, id) >= 0) { mine.TryGetValue(eng, out y); mine[eng] = y + x; } else if (nm != "dwm" && nm != "csrss" && nm != "System") { rest.TryGetValue(eng, out y); rest[eng] = y + x; by.TryGetValue(nm, out y); by[nm] = Math.Max(y, x); } }      // dwm draws the game's picture on the screen
+      Use o = new Use(); foreach (double d in mine.Values) o.Game = Math.Max(o.Game, Math.Min(100, d)); foreach (double d in rest.Values) o.Other = Math.Max(o.Other, Math.Min(100, d)); Best(by, o); return o; }
+  }
   // PlayStation pads (DualShock 4, DualSense, DualSense Edge). Once Steam or a game switches them to Sony's own data format, XInput and winmm
   // see nothing, so their reports are read directly. Only WHEN something was pressed is kept, never what. Runs while a game is recorded.
   public static class Pad {
@@ -362,14 +396,14 @@ $header = 'time,game,label,razer_mode,fps,frametime_max_ms,fps_app,' +
   'cpu_util_pct,cpu_avg_mhz,cpu_max_core_mhz,cpu_eff_mhz,cpu_perf_limit_pct,cpu_limit_flags,cpu_throttle,cpu_pkg_w,cpu_cores_w,igpu_w,cpu_pl1_w,cpu_pl2_w,' +
   'cpu_pkg_temp_c,cpu_core_max_c,cpu_vid_max_v,cpu_vcore_v,' +
   'gpu_temp_c,gpu_hotspot_c,gpu_memjunc_c,gpu_core_v,gpu_clock_mhz,gpu_mem_mhz,gpu_power_w,gpu_power_limit_w,gpu_util_pct,gpu_vram_mib,gpu_pstate,gpu_limited_by,' +
-  'fans_rpm,board_temp1_c,board_temp2_c,whea_errors,game_key,screen,input_age_s'
+  'fans_rpm,board_temp1_c,board_temp2_c,whea_errors,game_key,screen,input_age_s,game_cpu_pct,other_cpu_pct,top_other_cpu,game_gpu_pct,other_gpu_pct,top_other_gpu'
 
 function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [string]$path) {
   $label = Get-Label
   $start = Get-Date
   $script:gameOnly = [bool]$exe; $script:gameDir = if ($path -match '^[A-Za-z]:\\.+\\') { $Matches[0] } else { '' }; $script:gameKey = if ($exe) { Get-GameKeyNow } else { '' }
   $keys = @{}; $screen = ''; $fpsRows = 0; $busyRows = 0; $warned = $false; $modeDue = 0; $chipDone = $false
-  $listTime = (Get-Item -LiteralPath $listFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+  $listTime = (Get-Item -LiteralPath $listFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; $liftTime = $null
   Invoke-Sensors 'Start'; Reset-Pm -Full; $script:hwMap = $null
   $safe  = (("{0:yyyy-MM-dd HHmm} {1}" -f $start, $game) + $(if ($label) { " ($label)" } else { '' })) -replace '[\\/:*?"<>|]', '_'
   $file  = Join-Path $sessDir "$safe.csv"
@@ -391,6 +425,9 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
       if ($exe) { $k = Get-GameKeyNow; if ($k -and $k -ne $script:gameKey) { $script:gameKey = $k; $script:pm.mine = @{} } }   # another game took over
       if ($script:gameKey) { $keys[$script:gameKey] = 1 }
       $pmr = Read-Pm $exe
+      # what every program uses, as in Task Manager: the game's own share and everything else's (processor and RTX)
+      $load = '', '', '', '', '', ''; if ($exe) { try { $ids = [int[]]@($script:pm.mine.Keys | Where-Object { $script:pm.mine[$_] }); $l = [BladeTuneRec.Procs]::Cpu($ids); $gl = [BladeTuneRec.Procs]::Gpu($ids)
+        if ($l) { $load[0] = F $l.Game; $load[1] = F $l.Other; if ($l.TopPct -ge 2) { $load[2] = '{0} {1:0}%' -f $l.Top, $l.TopPct }; if ($gl) { $load[3] = F $gl.Game; $load[4] = F $gl.Other; if ($gl.TopPct -ge 2) { $load[5] = '{0} {1:0}%' -f $gl.Top, $gl.TopPct } } } } catch { } }
       if (($n % 5) -eq 0 -and (-not $screen -or -not $exe -or (Test-GameProcess ([BladeTuneRec.Win]::Front()) '' $exe))) { $s = [BladeTuneRec.Win]::Screen(); if ($s) { $screen = $s } }
       $v = @{}; $coreMax = 0.0; $zones = @()
       foreach ($c in $cs) {
@@ -429,6 +466,7 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
       if ($n -ge 25 -and $n % 30 -eq 25 -and $hwRetry -lt 3 -and $hw.Count -eq 0 -and -not (Get-Process HWiNFO64 -ErrorAction SilentlyContinue)) { $hwRetry++; Invoke-Sensors 'Start' }
       $lt = (Get-Item -LiteralPath $listFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
       if ($lt -ne $listTime) { $listTime = $lt; $modeDue = $n + 5 }                 # a mode was picked: read the new one shortly after
+      $lt = (Get-Item -LiteralPath $liftFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; if ($lt -ne $liftTime) { $liftTime = $lt; $modeDue = $n + 5 }
       if ($n % 60 -eq 0 -or $n -eq 8 -or ($modeDue -and ($n -eq $modeDue -or $n -eq $modeDue + 6))) { $mode = Get-RazerMode }
 
       $played = [BladeTuneRec.Win]::InputAge(); if ($exe -and $played -lt 999 -and (Test-OtherInFront $exe)) { $played = 999 }
@@ -437,7 +475,7 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
         (F $v.util), (F $v.mhz 0), (F $coreMax 0), (F $hw.cpu_eff_mhz 0), (F $v.limit), (F $v.flags 0), $hw.cpu_throttle, (F $v.pkg), (F $v.pp0), (F $v.pp1), (F $hw.cpu_pl1 0), (F $hw.cpu_pl2 0),
         (F $hw.cpu_pkg_temp), (F $hw.cpu_core_max), (F $hw.cpu_vid_max 3), (F $hw.cpu_vcore 3),
         $g[0], (F $hw.gpu_hotspot), (F $hw.gpu_memjunc), (F $hw.gpu_core_v 3), $g[1], $g[2], $g[3], $g[4], $g[5], $g[6], $g[7], $reasons,
-        $hw.fans_rpm, (F $zones[0]), (F $zones[1]), $whea, $script:gameKey, $screen, (F $played))))
+        $hw.fans_rpm, (F $zones[0]), (F $zones[1]), $whea, $script:gameKey, $screen, (F $played), $load[0], $load[1], $load[2], $load[3], $load[4], $load[5])))
       $w.Flush()
 
       # live tuning (GameLearn.cs): looks at the last minutes and may try another mode for this game

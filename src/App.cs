@@ -121,7 +121,7 @@ static partial class GameMode {
   }
   static string TuneWord(string game, string mode) {
     if (Same(mode, "ignore")) return "Not a game"; if (Regex.IsMatch(game, "^Adobe apps$|3DMark|benchmark", RegexOptions.IgnoreCase)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; Learned l = FindLearned(game);
-    return l == null ? "Not started" : l.Final ? "Final" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
+    return l == null ? "Not started" : l.Final ? "Settled" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
   }
   // no game running: set a mode right now (it lasts until a game closes or the charger is plugged or unplugged)
   static void ApplyNow(string name) {

@@ -6,7 +6,7 @@
 //                                     With Claude on, it first asks whether the program is a game or an app: an app gets no popup, a game
 //                                     or an "unsure" does, and so does no answer within 40 s. Answers are remembered in known-programs.txt
 //                                     (delete a line there to have it checked again).
-//   The menu also shows live readings while a game runs, the last recorded sessions, and "Tune again" once a game's mode is final (GameExtras.cs).
+//   The menu also shows live readings while a game runs, the last recorded sessions, and "Tune again" once a game's mode has settled (GameExtras.cs).
 //   The window stays on the virtual desktop it was opened on: it hides while you are on another one.
 //   Claude is optional (Settings page, off by default). When it is on:
 //     "Ask Claude" looks the running game up in the background and shows the answer in the window. Closing the window does not stop it.
@@ -127,7 +127,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
     Action<string, double, string, double> say = delegate(string text, double size, string color, double gap) {
       info.Children.Add(new TextBlock { Text = text, FontSize = size, FontWeight = color == "#E6EEF5" ? FontWeights.Normal : FontWeights.SemiBold, Foreground = (Brush)new BrushConverter().ConvertFromString(color), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, gap, 0, 0) }); };
     Action<string, string> note = delegate(string title, string text) { info.Children.Clear(); say(title, 15, "White", 0); say(text, 12, "#E6EEF5", 6); };
-    Action measured = delegate { Learned l = FindLearned(game); if (l == null || l.Measured + l.Said == "") return; say("FROM YOUR OWN PLAY" + (l.Final ? "  \u2713 FINAL" : ""), 11, "#7FE38A", 14); if (l.Measured != "") say(l.Measured, 12, "#E6EEF5", 3); if (l.Said != "") say(l.Said, 12, "#E6EEF5", 4); };
+    Action measured = delegate { Learned l = FindLearned(game); if (l == null || l.Measured + l.Said == "") return; say("FROM YOUR OWN PLAY" + (l.Final ? "  \u2713 SETTLED" : ""), 11, "#7FE38A", 14); if (l.Measured != "") say(l.Measured, 12, "#E6EEF5", 3); if (l.Said != "") say(l.Said, 12, "#E6EEF5", 4); };
     // Claude's answer: that panel, and a blue button for the suggested mode
     Action showAnswer = delegate {
       string[] sug = Suggestion(game); if (sug == null) { note("No notes yet", FindClaude() != null ? "Click Ask Claude and it will explain which mode fits this game and which graphics settings to use." : "What BladeTune measures while you play shows up here."); measured(); return; }

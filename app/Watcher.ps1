@@ -40,6 +40,7 @@ $gameFile  = Join-Path $here 'current-game.txt'     # the running game's name in
 $applyFlag = Join-Path $here 'apply-now'            # written by the selector: set the listed mode again, even if the line did not change
 $batteryOff = Join-Path $here 'battery-games-off'    # present = games stay on Silent on battery
 $folderFile = Join-Path $here 'game-folders.txt'     # where games are (Settings page); made from the list below the first time
+$liftFile  = Join-Path $here 'squeezed.txt'         # written by BladeTune while another program slows the game down: extra levels for now, never saved
 $cpuCapFile = Join-Path $here 'cpu-cap-lifted.txt'   # the power plan and its battery CPU caps, while they are lifted for a game
 $gpuCapFlag = Join-Path $env:ProgramFiles 'BladeTune\live\gpu-capped.txt'   # written by the battery task while the GPU clock cap is on
 $PollSeconds    = 2     # one scan takes ~20 ms
@@ -142,6 +143,28 @@ function Set-CurrentGame([string]$trigger) {
   try { Set-Content -LiteralPath $gameFile -Value $(if ($p) { $p.Name } else { Get-GameKey $trigger }) -Encoding UTF8 } catch {}
 }
 
+# Extra levels for now, while another program is busy: "game <tab> cpu <tab> gpu <tab> ..."
+function Get-Lift([string]$name) {
+  if (-not (Test-OnAC)) { return '' }
+  try { $f = ([IO.File]::ReadAllText($liftFile)).Trim() -split "`t" } catch { return '' }
+  if ($f.Count -ge 3 -and $f[0] -eq $name -and $f[1] -match '^(low|medium|high)$' -and $f[2] -match '^(low|medium|high)$') { return "$($f[1])/$($f[2])" }
+  return ''
+}
+function Add-Lift($p) {   # the higher of the game's own level and the extra one
+  $l = Get-Lift $p.Name; $script:usedLift = $l; if (-not $l) { return $p }
+  $order = 'low', 'medium', 'high', 'boost'; $c, $g = $l -split '/'; $q = $p.Clone()
+  if ([array]::IndexOf($order, $c) -gt [array]::IndexOf($order, $q.Cpu)) { $q.Cpu = $c }; if ([array]::IndexOf($order, $g) -gt [array]::IndexOf($order, $q.Gpu)) { $q.Gpu = $g }
+  return $q
+}
+# The extra levels came or went while playing: set only what changes, then check it like any other switch
+function Set-Lift([string]$trigger) {
+  $old = $script:gameProfile; $p = Get-GameProfile $trigger; if (-not $p -or $p.Kind -ne 'custom') { $script:usedLift = Get-Lift $old.Name; return }
+  $new = Add-Lift $p; Write-Log "squeezed ($($p.Name)): CPU $($old.Cpu) -> $($new.Cpu), GPU $($old.Gpu) -> $($new.Gpu)$(if (-not $script:usedLift) { ' (quiet again)' })"
+  $script:gameProfile = $new
+  if ($new.Cpu -ne $old.Cpu) { & $bhelper set cpu $new.Cpu 2>&1 | Out-Null }; if ($new.Gpu -ne $old.Gpu) { & $bhelper set gpu $new.Gpu 2>&1 | Out-Null }
+  Confirm-PerfState 'Custom'
+}
+
 function Get-ModeText($p) { if ($p) { "$($p.Kind)/$($p.Cpu)/$($p.Gpu)/$($p.Fans)" } else { '' } }
 
 # A game started (or took over): apply its listed mode, or leave everything alone and ask
@@ -160,7 +183,7 @@ function Start-GameMode([string]$trigger, [string]$word) {
   }
   if ($p.Kind -eq 'custom') {
     Write-Log "$word ($trigger): $mode -> '$($p.Mode)': CPU $($p.Cpu), GPU $($p.Gpu), fans $($p.Fans)$(if (-not $ac) { ' (on battery: as far as it allows)' })"
-    $script:gameProfile = $p; $script:owned = $true
+    $script:gameProfile = Add-Lift $p; $script:owned = $true
     if ($mode -eq 'Custom') { Set-ProfileLevels } else { Set-PerfMode 'custom' }
     Confirm-PerfState 'Custom'
   } else {
@@ -400,7 +423,7 @@ if (-not $created) { exit }
 if (-not (Test-Path $bhelper)) { Write-Log "bhelper.exe missing, stopping"; exit 1 }
 Write-Log "watcher started (pid $PID)"
 Set-CpuCap $false   # only does something after a crash or restart in the middle of a game on battery
-Remove-Item $stateFile, $gameFile, $applyFlag -ErrorAction SilentlyContinue
+Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
 
 $owned = $false        # true when this script switched to Custom
 $batteryOwned = $false # true when this script switched to Silent for battery
@@ -413,6 +436,7 @@ $usedLine = ''         # what the list said for this game when its mode was appl
 $usedList = $null      # the list's timestamp when the mode was applied
 $newName = $null; $newCount = 0   # a different game seen while a game runs (see below)
 $lastSeen = [datetime]::MinValue
+$usedLift = ''        # the extra levels in use (see Get-Lift)
 
 while ($true) {
   try {
@@ -455,6 +479,7 @@ while ($true) {
             $usedList = $script:listTime; $p = Get-GameProfile $trigger
             if ($p -and ($again -or (Get-ModeText $p) -ne $usedLine)) { Start-GameMode $trigger 'list changed' }
           }
+          elseif ($gameProfile -and $onAC -and (Get-Lift $gameProfile.Name) -ne $usedLift) { Set-Lift $trigger }
         }
       }
     }
@@ -477,8 +502,8 @@ while ($true) {
         Confirm-PerfState 'Balanced'
       } else { Write-Log "end ($active): mode is $mode, leaving it" }
       Set-CpuCap $false
-      $active = $null; $activeKey = $null; $asked = @(); $owned = $false; $gameProfile = $null
-      Remove-Item $stateFile, $gameFile, $applyFlag -ErrorAction SilentlyContinue
+      $active = $null; $activeKey = $null; $asked = @(); $owned = $false; $gameProfile = $null; $usedLift = ''
+      Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
     }
   } catch { Write-Log ("error: " + $_.Exception.Message) }
   Start-Sleep -Seconds $PollSeconds
