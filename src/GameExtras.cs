@@ -36,7 +36,7 @@ static partial class GameMode {
   // forget what was learned about a game and tune it again from its current mode
   static void TuneAgain(string game) {
     using (Mutex one = new Mutex(false, @"Local\BladeTuneTune")) { try { if (!one.WaitOne(3000)) return; } catch (AbandonedMutexException) { }
-      try { Learned l = FindLearned(game) ?? new Learned { Game = game }; Restart(l); l.Said = "Tuning again from here."; WriteLearned(l); Note("tuning: " + game + ": asked to tune again"); }
+      try { Learned l = FindLearned(game) ?? new Learned { Game = game }; Restart(l); l.Said = "Tuning again from here."; WriteLearned(l); Count c = FindCount(game); c.Mode = LevelNow(game); WriteCount(c); Note("tuning: " + game + ": asked to tune again"); }
       finally { one.ReleaseMutex(); } }
   }
 

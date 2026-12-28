@@ -6,6 +6,8 @@
 //   - Only real play counts (an opening movie must not decide anything): the game's own frames, in the listed mode, while a controller,
 //     keyboard or mouse was used in the last 10 seconds.
 //   - Nor does time when other programs use more than 10% of the processor or the NVIDIA chip: a busy PC is not a heavy game.
+//   - THE FIRST HOUR: a game keeps its listed mode for its first 60 minutes of play, added up over its sessions
+//     (game-played.txt), and only readings from after that hour decide anything. A mode picked by hand starts a new hour.
 //   - DOWN after 10 minutes of that (within half an hour, so switching windows is fine) with room to spare in every single minute: CPU at 50% or less while the game holds its FPS cap (or the
 //     GPU is the limit); or the GPU never close to its Low limit. CPU use alone proves nothing: one busy core can hold a game back at 45% total.
 //   - UP after 2 minutes stuck at the GPU power limit, or 4 minutes held back by the CPU, below the FPS cap.
@@ -128,6 +130,27 @@ static partial class GameMode {
     return s;
   }
 
+  // ---- the first hour of play: the listed mode stays, and nothing measured in it is used ----
+  const double FirstHour = 60;
+  class Count { public string Game, Mode = ""; public double Min; public DateTime Last, From; }                                    // Last: counted up to here, From: when the hour was full, Mode: the listed mode at that time
+  static string CountFile { get { return Path.Combine(Dir, "game-played.txt"); } }
+  static List<Count> ReadCounts() {
+    List<Count> r = new List<Count>(); if (File.Exists(CountFile)) foreach (string line in ReadShared(CountFile).Split('\n')) { string[] p = line.TrimEnd('\r').Split('\t'); long a, b; double m = p.Length == 5 ? Num(p[1]) : double.NaN; if (m >= 0 && long.TryParse(p[2], out a) && long.TryParse(p[3], out b)) r.Add(new Count { Game = p[0].TrimStart('\uFEFF'), Min = m, Last = new DateTime(a), From = new DateTime(b), Mode = p[4] }); }
+    return r; }
+  static Count FindCount(string game) { try { Count c = ReadCounts().Find(delegate(Count x) { return Same(x.Game, game); }); if (c != null) return c; } catch (Exception e) { Log(e); } return new Count { Game = game }; }
+  static void WriteCount(Count c) { List<Count> all = ReadCounts(); all.RemoveAll(delegate(Count x) { return Same(x.Game, c.Game); }); all.Add(c); File.WriteAllLines(CountFile, all.ConvertAll(delegate(Count x) { return string.Join("\t", new string[] { x.Game, Str(x.Min), x.Last.Ticks.ToString(), x.From.Ticks.ToString(), x.Mode }); }).ToArray()); }
+  // adds what is new in the recording. Play: the game in front, and something pressed or moved in the last minute
+  static void CountPlay(string csv, string game) {
+    Mode cur; string listed; if (game == "" || NeverTuned(game)) return; LevelModes(game, out cur, out listed); if (cur == null) return;
+    Count c = FindCount(game); List<string> cols; List<string> rows = TailRows(csv, 700000, out cols); int kt = cols.IndexOf("time"), kk = cols.IndexOf("game_key"), kf = cols.IndexOf("fps"), ki = cols.IndexOf("input_age_s"), kb = cols.IndexOf("label"); if (kt < 0 || kk < 0 || kf < 0 || ki < 0 || kb < 0) return;
+    DateTime before = DateTime.MinValue, done = c.Last; bool was = false;
+    foreach (string row in rows) { List<string> v = CsvLine(row); DateTime t; if (v.Count != cols.Count || !DateTime.TryParse(v[kt], CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) continue;
+      bool play = Same(v[kk], game) && Num(v[kf]) > 0 && Num(v[ki]) <= 60 && Regex.IsMatch(v[kb], "^(stock)?$", RegexOptions.IgnoreCase); double gap = (t - before).TotalSeconds;
+      if (play && was && t > done && gap > 0 && gap <= 5) { c.Min += gap / 60; if (c.Min >= FirstHour && c.From == DateTime.MinValue) c.From = t; }
+      before = t; was = play; if (t > c.Last) c.Last = t; }
+    WriteCount(c); }
+  static string Wait(string game) { Count c = game == "" ? null : FindCount(game); string m = c == null || c.Min >= FirstHour ? "" : LevelNow(game); return m == "" ? null : m + " stays for the first hour of play (" + Math.Floor(c.Min) + " of 60 minutes so far). Autotune only uses what comes after that."; }
+
   // ---- this session ----
   class Now { public string Key, Start = "", Expect = "", Kind = "", Other = ""; public DateTime Since = DateTime.MinValue; public double Fps, Stutter, TrialFps, CpuW, Spare, Cap, Light; public List<string> No = new List<string>(); }
   static string NowFile { get { return Path.Combine(Dir, "game-live.txt"); } }
@@ -150,13 +173,17 @@ static partial class GameMode {
   static bool NeverTuned(string game) { return Regex.IsMatch(game, "^Adobe apps$|3DMark|PCMark|benchmark|cinebench|geekbench|y-cruncher|superposition|furmark|kombustor|gravitymark|octanebench|^performancetest", RegexOptions.IgnoreCase) || BenchMode(game) != null; }
 
   static void Live(string csv, string game) {
+    try { CountPlay(csv, game); } catch (Exception e) { Log(e); }
     if (Off(game)) { DropLift(); return; } Mode cur; string listed; List<Mode> modes = LevelModes(game, out cur, out listed); if (cur == null) { DropLift(); return; }      // not on the list, or Balanced / Silent
     try { Squeeze(csv, game, cur); } catch (Exception e) { Log(e); }
     string key = Path.GetFileName(csv) + "|" + game; Now n = ReadNow(key); Learned st = FindLearned(game) ?? new Learned { Game = game };
     if (n == null) { Leftover(); listed = LevelNow(game); if (listed != cur.Name) return; st = FindLearned(game) ?? new Learned { Game = game }; n = new Now { Key = key, Start = listed, Expect = st.LastSet == "" ? listed : st.LastSet }; WriteNow(n); }
-    if (!Same(n.Expect, listed)) {                                                                                              // picked by hand: tune from there
-      Restart(st); st.Said = "You picked " + listed + ". Tuning goes on from there."; Note("tuning: " + game + ": " + st.Said); WriteLearned(st);
-      n.Expect = listed; n.Kind = ""; n.No.Clear(); n.Since = DateTime.Now; string last0 = LastTime(csv); DateTime lt; if (DateTime.TryParse(last0, CultureInfo.InvariantCulture, DateTimeStyles.None, out lt)) n.Since = lt; WriteNow(n); return; }
+    Count hr = FindCount(game); bool byHand = n.Kind == "" && hr.Mode != "" && !Same(hr.Mode, listed) && (hr.Min < FirstHour || st.LastSet == "");      // autotune did not do that, so it was picked between two sessions
+    if (byHand || !Same(n.Expect, listed)) {                                                                                    // picked by hand: that mode gets its own first hour
+      Restart(st); st.LastSet = listed; st.Said = "You picked " + listed + "."; Note("tuning: " + game + ": " + st.Said + " It stays for an hour of play before autotune looks at it."); WriteLearned(st);
+      hr.Min = 0; hr.From = DateTime.MinValue; hr.Mode = listed; WriteCount(hr); n.Expect = listed; n.Kind = ""; n.No.Clear(); n.Since = DateTime.Now; string last0 = LastTime(csv); DateTime lt; if (DateTime.TryParse(last0, CultureInfo.InvariantCulture, DateTimeStyles.None, out lt)) n.Since = lt; WriteNow(n); return; }
+    if (!Same(hr.Mode, listed)) { hr.Mode = listed; WriteCount(hr); }
+    if (hr.Min < FirstHour && n.Kind == "") return; if (n.Since < hr.From) n.Since = hr.From;                                       // the first hour: watch only, and forget it afterwards
     if (!OnAC) { OnBattery(csv, game, cur, modes, n, st); return; }
 
     DateTime now; string screen; List<Reading> all = Read(csv, game, cur, 700000, out now, out screen, false, true); if (all.Count == 0 && n.Kind == "") return;
@@ -300,13 +327,14 @@ static partial class GameMode {
 
   // the game closed
   static string Learn(string csv, string game) {
-    DropLift();
+    DropLift(); try { CountPlay(csv, game); } catch (Exception e) { Log(e); }
     if (Off(game)) return ""; Mode cur; string listed; LevelModes(game, out cur, out listed); if (cur == null) return "";
     Now n = ReadNow(Path.GetFileName(csv) + "|" + game); Learned st = FindLearned(game) ?? new Learned { Game = game }; DateTime now; string screen, ran = listed;
     List<Reading> rows = Read(csv, game, cur, long.MaxValue / 2, out now, out screen); Stats s = Sum(rows, screen);
-    if (n != null && Same(n.Expect, listed) && (n.Kind == "down" || n.Kind == "up")) { Save(game, n.Other, false); st.LastSet = n.Other; st.Said = "Back to " + n.Other + ": the game closed before " + listed + " could be judged."; Note("tuning: " + game + ": " + st.Said); listed = n.Other; }
+    if (n != null && Same(n.Expect, listed) && (n.Kind == "down" || n.Kind == "up")) { Save(game, n.Other, false); st.LastSet = n.Other; st.Said = "Back to " + n.Other + ": the game closed before " + listed + " could be judged."; Note("tuning: " + game + ": " + st.Said); n.Expect = listed = n.Other; }
+    Count c = FindCount(game); if (n != null && Same(n.Expect, listed) && !Same(c.Mode, listed)) { c.Mode = listed; WriteCount(c); }
     if (s.Minutes >= 3) { st.Measured = Math.Round(s.Minutes) + " min of play in " + ran + (screen == "" ? "" : " (" + screen.Replace("@", ", ") + " Hz)") + ": typically " + Math.Round(s.Fps) + " FPS" + (s.AtCap ? ", locked to its cap" : "") + ". GPU up to " + Math.Round(s.GpuW) + " W, CPU " + Math.Round(s.CpuUse) + "% busy and up to " + Math.Round(s.CpuW) + " W, stutters in " + Math.Round(s.Stutter * 100) + "% of seconds"; Note("session: " + game + " in " + ran + ": " + s); }
-    if (n != null && n.Kind == "" && !st.Final) { DateTime from = n.Since; st.Quiet += Sum(rows.FindAll(delegate(Reading r) { return r.T >= from; }), screen).Minutes; }    // counts towards "final"
+    if (n != null && n.Kind == "" && !st.Final && c.Min >= FirstHour) { DateTime from = n.Since > c.From ? n.Since : c.From; st.Quiet += Sum(rows.FindAll(delegate(Reading r) { return r.T >= from; }), screen).Minutes; }    // counts towards "final"
     if (st.Measured != "" || st.Said != "") WriteLearned(st);
     return n != null && n.Start != "" && !Same(n.Start, listed) ? game + ": " + n.Start + " \u2192 " + listed + "\n" + st.Said : "";
   }

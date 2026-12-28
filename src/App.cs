@@ -131,8 +131,8 @@ static partial class GameMode {
     return !c && !g ? null : (c && g ? (Same(cw, gw) ? cw + " keeps both the processor and the graphics at their power limit" : cw + " keeps the processor at its power limit and " + (p[3] == "" ? "something else" : gw) + " the graphics") + ", so both run on High." : c ? cw + " keeps the processor at its power limit, so it runs on High." : gw + " keeps the graphics at their power limit, so they run on High.") + " Back to Balanced once it has been quiet for 2 minutes."; }
   static string WorkTitle() { string s = ReadOr(F("working.txt"), "").Trim('\uFEFF'); return Regex.IsMatch(s, "^high\thigh", RegexOptions.IgnoreCase) ? "CPU and GPU on High" : Regex.IsMatch(s, "^high", RegexOptions.IgnoreCase) ? "CPU on High" : "GPU on High"; }
   static string TuneWord(string game, string mode) {
-    if (Same(mode, "ignore")) return "Not a game"; if (NeverTuned(game)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; Learned l = FindLearned(game);
-    return l == null ? "Not started" : l.Final ? "Settled" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
+    if (Same(mode, "ignore")) return "Not a game"; if (NeverTuned(game)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; Learned l = FindLearned(game); Count c = FindCount(game);
+    return c.Min < FirstHour && (l != null || c.Min >= 1) ? "Waiting, " + Math.Floor(c.Min) + " of 60 min" : l == null ? "Not started" : l.Final ? "Settled" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
   }
   // no game running: set a mode right now (it lasts until a game closes or the charger is plugged or unplugged)
   static string Cap(string s) { return s == "" ? s : char.ToUpper(s[0]) + s.Substring(1).ToLower(); }

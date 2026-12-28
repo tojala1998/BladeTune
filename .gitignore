@@ -13,6 +13,7 @@ app/hold
 app/pause
 app/learn-off
 app/game-learned.txt
+app/game-played.txt
 app/game-live.txt
 app/game-suggestions.txt
 app/known-programs.txt
