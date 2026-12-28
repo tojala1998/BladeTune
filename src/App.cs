@@ -3,7 +3,7 @@
 //   BladeTune.exe -open    opens the window (in the copy that is already running, if there is one)
 // The window only reads and writes the small files next to it; Watcher.ps1 (modes) and Recorder.ps1 (recordings) do the work.
 //   hold = no mode changes, learn-off = no autotune, battery-games-off = games stay on Silent on battery, claude-on = Claude may look games up,
-//   toasts-off = no notifications, game-folders.txt = where games are, hotkey.txt = the letter of the shortcut
+//   quiet.txt = quiet mode (Quiet.cs), toasts-off = no notifications, game-folders.txt = where games are, hotkey.txt = the letter of the shortcut
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Globalization; using System.IO; using System.Runtime.InteropServices; using System.Text; using System.Text.RegularExpressions;
 using System.Threading; using System.Windows; using System.Windows.Controls; using System.Windows.Controls.Primitives; using System.Windows.Interop; using System.Windows.Markup; using System.Windows.Media; using System.Windows.Threading;
 using WF = System.Windows.Forms;
@@ -124,7 +124,7 @@ static partial class GameMode {
     for (int i = 0; i < lines.Count; i++) { Match m = Regex.Match(lines[i], @"^\s*\[(\w+)\]\s*$"); if (m.Success) { section = m.Groups[1].Value.ToLower(); continue; } m = Regex.Match(lines[i], @"^\s*(.+?)\s*=\s*[^=]+$"); if (section == "games" && m.Success && !lines[i].TrimStart().StartsWith("#") && Same(m.Groups[1].Value, game)) { lines.RemoveAt(i); i--; } }
     File.WriteAllText(List, string.Join("\r\n", lines.ToArray()).TrimEnd() + "\r\n", new UTF8Encoding(false));
   }
-  // The running game is a benchmark (Razer-AutoPerf.ps1 found it by name): the mode it gets when it is not in the list. The names of the processor ones are the same there.
+  // The running game is a benchmark (Watcher.ps1 found it by name): the mode it gets when it is not in the list. The names of the processor ones are the same there.
   static string BenchMode(string game) { if (game == "" || !Same(game, Current())) return null; Match m = Regex.Match(ReadOr(F("active.txt"), ""), @"^\uFEFF?benchmark: .*?([^\\]+?)(\.exe)?\s*$", RegexOptions.IgnoreCase); return !m.Success ? null : Regex.IsMatch(m.Groups[1].Value, "^(cinebench.*|geekbench.*|corona.*benchmark.*|y-cruncher.*)$", RegexOptions.IgnoreCase) ? "Boost" : "Full"; }
   // Extra power for heavy work without a game (working.txt: CPU level, GPU level, and which program keeps each of them busy)
   static string WorkNow() { string[] p = Has("working.txt") ? ReadOr(F("working.txt"), "").Trim('\uFEFF', '\r', '\n').Split('\t') : new string[0]; if (p.Length != 4) return null; bool c = Same(p[0], "high"), g = Same(p[1], "high"); string cw = p[2] == "" ? "Your work" : p[2], gw = p[3] == "" ? "Your work" : p[3];
@@ -135,12 +135,14 @@ static partial class GameMode {
     return l == null ? "Not started" : l.Final ? "Settled" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
   }
   // no game running: set a mode right now (it lasts until a game closes or the charger is plugged or unplugged)
+  static string Cap(string s) { return s == "" ? s : char.ToUpper(s[0]) + s.Substring(1).ToLower(); }
   static void ApplyNow(string name) {
     ModeDef d = Defs().Find(delegate(ModeDef x) { return Same(x.Name, name); }); string bh = F("bhelper.exe"); bool ac = OnAC; try { File.Delete(F("working.txt")); } catch { }
     Background(delegate {
       if (d == null) { Run(bh, "set fan max disable"); Run(bh, "set perf " + name.ToLower()); }
       else { Run(bh, "set perf custom"); Run(bh, "set cpu " + d.Cpu); Run(bh, "set gpu " + d.Gpu); Run(bh, "set fan max " + (d.Fans == "max" && ac ? "enable" : "disable")); }
-      WatchLog("set by hand, no game running: " + name); recheck = true;
+      try { File.WriteAllText(F("picked-now"), d == null ? Cap(name.ToLower()) + "///" : "Custom/" + Cap(d.Cpu) + "/" + Cap(d.Gpu) + "/" + (d.Fans == "max" && ac ? "Enable" : "Disable")); } catch { }      // the watcher keeps this one when Synapse changes the mode
+      WatchLog("set by hand, no game running: " + name); if (!Same(name, "Silent")) SetQuiet("off"); recheck = true;   // last, so the watcher sees the new mode and leaves it alone
     });
   }
 
@@ -152,9 +154,9 @@ static partial class GameMode {
     w.Resources = look; main = w; w.Icon = IconImage();
     w.SourceInitialized += delegate { IntPtr h = new WindowInteropHelper(w).Handle; int on = 1, c = 0x0B0C0A; DwmSetWindowAttribute(h, 20, ref on, 4); DwmSetWindowAttribute(h, 35, ref c, 4); };
     DockPanel d = new DockPanel(); nav = new StackPanel(); DockPanel side = new DockPanel { Width = 200, Background = B("#0A0C0B"), LastChildFill = true }; StackPanel foot = new StackPanel { Margin = new Thickness(24, 0, 24, 20) }; DockPanel.SetDock(foot, Dock.Bottom); side.Children.Add(foot); nav.Margin = new Thickness(12, 16, 12, 0); side.Children.Add(nav); DockPanel.SetDock(side, Dock.Left); d.Children.Add(side);
-    Action side_ = null; TextBlock power = T("", 13, Text3); Button hold = Btn("", delegate { bool on = !Has("hold"); Flag("hold", on); WatchLog(on ? "HOLD ON" : "HOLD OFF"); side_(); Go(page); }); hold.HorizontalAlignment = HorizontalAlignment.Stretch; foot.Children.Add(power); hold.Margin = new Thickness(0, 10, 0, 0); foot.Children.Add(hold);
+    Action side_ = null; TextBlock power = T("", 13, Text3); Button hold = Btn("", delegate { bool on = !Has("hold"); Flag("hold", on); WatchLog(on ? "HOLD ON" : "HOLD OFF"); side_(); Go(page); }); hold.HorizontalAlignment = HorizontalAlignment.Stretch; foot.Children.Add(power); Button quiet = Btn("", ShowQuiet); quiet.HorizontalAlignment = HorizontalAlignment.Stretch; quiet.Margin = new Thickness(0, 10, 0, 0); foot.Children.Add(quiet); hold.Margin = new Thickness(0, 8, 0, 0); foot.Children.Add(hold);
     body = new ContentControl { Focusable = false }; d.Children.Add(body); w.Content = d;
-    side_ = delegate { bool on = Has("hold"); hold.Content = on ? "Resume changes" : "Pause changes"; hold.Background = on ? B(Amber) : Brushes.Transparent; hold.Foreground = B(on ? "#0A0C0B" : Text1); Reads r = reads; power.Text = OnAC ? "Plugged in" : "On battery" + (r == null ? "" : ", " + r.Pct + "%"); };
+    side_ = delegate { bool on = Has("hold"); hold.Content = on ? "Resume changes" : "Pause changes"; hold.Background = on ? B(Amber) : Brushes.Transparent; hold.Foreground = B(on ? "#0A0C0B" : Text1); string qt = QuietText(); quiet.Content = qt == null ? "Quiet mode" : "Quiet is on"; quiet.ToolTip = qt == null ? null : "On " + qt; quiet.Background = qt == null ? Brushes.Transparent : B(Blue); quiet.Foreground = B(qt == null ? Text1 : "#0A0C0B"); Reads r = reads; power.Text = OnAC ? "Plugged in" : "On battery" + (r == null ? "" : ", " + r.Pct + "%"); };
     DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; t.Tick += delegate { try { side_(); if (tick != null) tick(); } catch (Exception e) { Log(e); } }; t.Start();
     w.Closed += delegate { t.Stop(); if (main == w) { main = null; tick = null; readerId++; reads = null; } };
     w.StateChanged += delegate { if (w.WindowState == WindowState.Minimized) readerId++; else StartReader(); };
@@ -178,10 +180,10 @@ static partial class GameMode {
   static void StartTray() {
     tray = new WF.NotifyIcon(); WF.ContextMenuStrip m = new WF.ContextMenuStrip(); bool? was = null;
     WF.ToolStripItem open_ = m.Items.Add("Open BladeTune", null, delegate { OpenApp(); }); open_.Font = new System.Drawing.Font(open_.Font, System.Drawing.FontStyle.Bold); WF.ToolStripItem game = m.Items.Add("Mode for this game...", null, delegate { Toggle(); }); m.Items.Add(new WF.ToolStripSeparator());
-    WF.ToolStripMenuItem hold = new WF.ToolStripMenuItem("Pause changes", null, delegate { bool on = !Has("hold"); Flag("hold", on); WatchLog(on ? "HOLD ON" : "HOLD OFF"); }), bat = new WF.ToolStripMenuItem("Games keep their mode on battery", null, delegate { Flag("battery-games-off", !Has("battery-games-off")); }); m.Items.Add(hold); m.Items.Add(bat); m.Items.Add(new WF.ToolStripSeparator());
+    WF.ToolStripMenuItem hold = new WF.ToolStripMenuItem("Pause changes", null, delegate { bool on = !Has("hold"); Flag("hold", on); WatchLog(on ? "HOLD ON" : "HOLD OFF"); }), bat = new WF.ToolStripMenuItem("Games keep their mode on battery", null, delegate { Flag("battery-games-off", !Has("battery-games-off")); }); WF.ToolStripMenuItem quiet = new WF.ToolStripMenuItem("Quiet mode...", null, delegate { ShowQuiet(); }); m.Items.Add(quiet); m.Items.Add(hold); m.Items.Add(bat); m.Items.Add(new WF.ToolStripSeparator());
     m.Items.Add("Close this icon (games still switch modes)", null, delegate { tray.Visible = false; Dispatcher.CurrentDispatcher.InvokeShutdown(); });
-    m.Opening += delegate { hold.Checked = Has("hold"); bat.Checked = !Has("battery-games-off"); game.Enabled = Current() != ""; }; tray.ContextMenuStrip = m; tray.MouseClick += delegate(object o, WF.MouseEventArgs e) { if (e.Button == WF.MouseButtons.Left) OpenApp(); };
-    Action fresh = delegate { bool h = Has("hold"); if (was != h) { was = h; using (System.Drawing.Bitmap b = Steps(32, h)) trayIcon = System.Drawing.Icon.FromHandle(b.GetHicon()); tray.Icon = trayIcon; } string g = Current(), md = g == "" ? null : Modes(g)[0], s = "BladeTune" + (h ? " (paused)" : "") + (g == "" ? "" : "\n" + g + ": " + (md ?? "no mode yet")); tray.Text = s.Length > 63 ? s.Substring(0, 63) : s; };
+    m.Opening += delegate { string qt = QuietText(); quiet.Checked = qt != null; quiet.Text = qt == null ? "Quiet mode..." : "Quiet mode, " + qt + "..."; hold.Checked = Has("hold"); bat.Checked = !Has("battery-games-off"); game.Enabled = Current() != ""; }; tray.ContextMenuStrip = m; tray.MouseClick += delegate(object o, WF.MouseEventArgs e) { if (e.Button == WF.MouseButtons.Left) OpenApp(); };
+    Action fresh = delegate { bool h = Has("hold"); if (was != h) { was = h; using (System.Drawing.Bitmap b = Steps(32, h)) trayIcon = System.Drawing.Icon.FromHandle(b.GetHicon()); tray.Icon = trayIcon; } string g = Current(), md = g == "" ? null : Modes(g)[0], s = "BladeTune" + (h ? " (paused)" : QuietText() != null ? " (quiet)" : "") + (g == "" ? "" : "\n" + g + ": " + (md ?? "no mode yet")); tray.Text = s.Length > 63 ? s.Substring(0, 63) : s; };
     fresh(); tray.Visible = true; DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) }; t.Tick += delegate { try { fresh(); } catch { } }; t.Start();
   }
   // "-open" from the Start menu reaches the copy that is already running through this signal

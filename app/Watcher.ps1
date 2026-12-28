@@ -30,6 +30,15 @@
 #    limit for 25 s gets more: that part goes to High (normal fans), and back after 2 quiet minutes. It goes by the load, not by the
 #    program. A mode picked by hand is never touched. Benchmarks get one fixed mode for the whole run (processor: Boost, graphics:
 #    Full; a line in the list wins). An empty file named "work-off" switches both off (Settings page).
+#  - After a PC restart or a new sign-in: Balanced plugged in, Silent on battery, never the mode Synapse saved. A game that already runs
+#    gets its own mode. It looks again 30, 60 and 120 s after it started, because Synapse and games start around the same time.
+#  - Synapse: closing it resets the laptop, starting it or opening its window sets Synapse's own mode (measured). The mode from before is put
+#    back each time. A mode picked in BladeTune always counts; one picked in Synapse counts once Synapse has settled (about a minute).
+#  - Movies: with no game running and plugged in, Silent for as long as VLC has a video open. An empty file named "movie-off" = off.
+#  - Quiet mode (quiet.txt, written by BladeTune): everything stays on Silent with max fans off, games too, until the chosen moment. If the time
+#    runs out during a game, it waits until the game closes. Only "until I change it" survives a PC restart. With panelhz.exe there (built
+#    from src\panelhz.cpp), the laptop's own screen runs at 60 Hz meanwhile; an empty file named "quiet-60hz-off" = the screen keeps its rate.
+#  - Recorder: if it stopped, it is started again, at most 3 times an hour.
 
 $ErrorActionPreference = 'Continue'
 $here    = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -47,6 +56,14 @@ $folderFile = Join-Path $here 'game-folders.txt'     # where games are (Settings
 $liftFile  = Join-Path $here 'squeezed.txt'         # written by BladeTune while another program slows the game down: extra levels for now, never saved
 $workFile  = Join-Path $here 'working.txt'          # the extra levels for heavy work while they are on; read by BladeTune
 $workOff   = Join-Path $here 'work-off'             # present = no extra power for heavy work, no fixed mode for benchmarks
+$pickFile  = Join-Path $here 'picked-now'           # written by BladeTune when a mode is picked while no game runs
+$SynapseTitle = 'Razer Synapse'; $SynapseSeconds = 45; $SynapseStart = 30; $SynapseSettle = 90   # see Step-Synapse
+$movieOff  = Join-Path $here 'movie-off'            # present = no Silent for movies
+$MoviePlayers = @('vlc'); $MovieIdleTitle = 'VLC media player'   # program names without .exe; the title of a player with nothing open
+$panelExe  = Join-Path $here 'panelhz.exe'; $panelBack = Join-Path $here 'panelhz-before.txt'; $panelOffFile = Join-Path $here 'quiet-60hz-off'   # see Step-Panel
+$quietFile = Join-Path $here 'quiet.txt'            # quiet mode: "kind <tab> until <tab> since", see Quiet.cs
+$recStart  = Join-Path $here 'Recorder.ps1'         # see Step-Recorder
+$recMutex  = 'Local\BladeTuneRecorder'             # there as long as the recorder runs
 $cpuCapFile = Join-Path $here 'cpu-cap-lifted.txt'   # the power plan and its battery CPU caps, while they are lifted for a game
 $gpuCapFlag = Join-Path $env:ProgramFiles 'BladeTune\live\gpu-capped.txt'   # written by the battery task while the GPU clock cap is on
 $PollSeconds    = 2     # one scan takes ~20 ms
@@ -132,6 +149,9 @@ Add-Type -Namespace BladeTuneWatcher -Name Shell -MemberDefinition @'
 [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(System.IntPtr h, int flags, System.Text.StringBuilder sb, ref int size);
 [DllImport("kernel32.dll")] static extern bool CloseHandle(System.IntPtr h);
 [DllImport("user32.dll")] static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern System.IntPtr FindWindowW(string cls, string title);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(System.IntPtr w);
+public static bool Shown(string title) { System.IntPtr w = FindWindowW(null, title); return w != System.IntPtr.Zero && IsWindowVisible(w); }
 [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(System.IntPtr w, out int pid);
 public static string ForegroundPath() { int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid == 0 ? null : ImagePath(pid); }
 public static string ImagePath(int pid) {
@@ -151,7 +171,19 @@ function Write-Log([string]$msg) {
 
 # One program at a time talks to the laptop: watcher, recorder and app share this lock (two at once gave "Device error").
 $bhLock = New-Object System.Threading.Mutex($false, 'Local\BladeTuneDevice')
+$script:noteMode = ''; $script:noteCpu = ''; $script:noteGpu = ''; $script:noteFan = ''
+function Add-SetNote([string]$what, [string]$to) {
+  $to = (Get-Culture).TextInfo.ToTitleCase($to.ToLower())
+  if ($what -eq 'perf') { $script:noteMode = $to; $script:noteCpu = ''; $script:noteGpu = ''; $script:noteFan = '' }
+  elseif ($what -eq 'cpu') { $script:noteMode = 'Custom'; $script:noteCpu = $to } elseif ($what -eq 'gpu') { $script:noteMode = 'Custom'; $script:noteGpu = $to } elseif ($what -eq 'fan') { $script:noteFan = $to }
+}
+function Get-SetNote {
+  if (-not $script:noteMode) { return $null }; if ($script:noteMode -ne 'Custom') { return "$($script:noteMode)///" }
+  if ($script:noteCpu -and $script:noteGpu -and $script:noteFan) { return "Custom/$($script:noteCpu)/$($script:noteGpu)/$($script:noteFan)" }; return $null
+}
+function Use-Mode([string]$mode) { if ($mode -and $mode -ne 'Custom') { Add-SetNote 'perf' $mode } else { $script:noteMode = '' }; $script:synSets = -1 }   # this mode counts from now on, although nothing had to be set
 function Invoke-Bh {
+  if ("$($args[0])" -eq 'set') { $script:sets++; Add-SetNote "$($args[1])" "$($args[-1])" }   # see Step-Synapse
   $own = $false
   try {
     try { $own = $bhLock.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $own = $true }
@@ -266,7 +298,7 @@ function Start-GameMode([string]$trigger, [string]$word) {
     Confirm-PerfState 'Custom'
   } else {
     $want = if ($p.Kind -eq 'silent') { 'Silent' } else { 'Balanced' }
-    if ($mode -eq $want) { Write-Log "$word ($trigger): listed as $want, already there"; return }
+    if ($mode -eq $want) { Write-Log "$word ($trigger): listed as $want, already there"; Use-Mode $want; return }
     Write-Log "$word ($trigger): $mode -> $want (listed)"
     if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
     $script:owned = $true; Set-PerfMode $want.ToLower(); Confirm-PerfState $want
@@ -395,6 +427,7 @@ function Confirm-PerfState([string]$want) {
   Start-Sleep -Seconds 2
   $p = Test-PerfState $want
   if (-not $p.Count) { Write-Log "  fixed and verified: $script:lastState"; return }
+  if ($script:synGuard) { Write-Log ("  still not right, Synapse is just starting or closing: " + ($p -join '; ') + '. Put back in a moment'); return }
   Write-Log ("  PROBLEM, still not right after fixing: " + ($p -join '; ') + " ($script:lastState)")
   Show-Toast 'BladeTune: performance mode problem' (($p -join '; ') + '. Run Check.ps1 for details.')
 }
@@ -402,7 +435,8 @@ function Confirm-PerfState([string]$want) {
 # Charger plugged in or unplugged (also called once at start if on battery)
 function Set-PowerSourceMode([bool]$ac) {
   if (Test-Path $hold) { Write-Log ("power: {0}, ON HOLD, not changing anything" -f $(if ($ac) { 'plugged in' } else { 'on battery' })); return }
-  Clear-Work
+  if ($script:quietOn) { Set-CpuCap $false; $script:batteryOwned = $false; Set-Quiet $(if ($ac) { 'plugged in' } else { 'on battery' }); return }
+  Clear-Work; Clear-Movie
   $mode = Get-PerfMode
   if ($ac) { Set-CpuCap $false }
   if (-not $ac) {
@@ -410,7 +444,7 @@ function Set-PowerSourceMode([bool]$ac) {
       # unplugged in the middle of a game: treated as a new start, so it gets the battery version of its own mode
       Write-Log "on battery: game still running ($script:active), keeping its mode"; $script:active = $null; return
     }
-    if ($mode -eq 'Silent') { Write-Log "on battery: already Silent, leaving it"; $script:batteryOwned = $false; return }
+    if ($mode -eq 'Silent') { Write-Log "on battery: already Silent, leaving it"; Use-Mode 'Silent'; $script:batteryOwned = $false; return }
     if ($mode -eq 'Custom') {
       $fo = Invoke-Bh set fan max disable 2>&1 | Out-String
       Write-Log ("  max fans off: " + ($fo -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim())
@@ -424,7 +458,7 @@ function Set-PowerSourceMode([bool]$ac) {
     if ($script:active) {
       # a game that is still running is treated as a new start, so it gets its own mode from the list
       Write-Log "plugged in: game still running ($script:active), applying the game setup"; $script:active = $null
-    } elseif ($mode -eq 'Balanced') { Write-Log "plugged in: already Balanced"; Confirm-PerfState 'Balanced' }
+    } elseif ($mode -eq 'Balanced') { Write-Log "plugged in: already Balanced"; Use-Mode 'Balanced'; Confirm-PerfState 'Balanced' }
     else {
       if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
       Write-Log ("plugged in: {0} -> Balanced" -f $(if ($mode) { $mode } else { 'unknown mode' })); Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced'
@@ -434,8 +468,22 @@ function Set-PowerSourceMode([bool]$ac) {
 
 # Script started (sign-in) while already plugged in: if the charger went in while signed out,
 # the laptop is still in Silent or the battery mode, so apply the normal plugged-in setup. Balanced and Custom are left alone.
+# except after a new sign-in or a PC restart. A Custom mode is then Synapse's own saved one, not a pick, so it always starts on Balanced.
+function Test-NewSignIn {      # Windows gives every sign-in its own number; the last one seen is kept in signed-in.txt
+  try {
+    $id = "$(& "$env:SystemRoot\System32\whoami.exe" /logonid 2>$null)".Trim(); if ($id -notmatch '^S-1-5-5-\d+-\d+$') { return $false }
+    $id += ' ' + (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString('yyyy-MM-ddTHH:mm')
+    $f = Join-Path $here 'signed-in.txt'; $old = if (Test-Path $f) { "$(Get-Content $f -TotalCount 1)".Trim() } else { '' }
+    if ($old -ne $id) { Set-Content -Path $f -Value $id -Encoding ASCII -ErrorAction Stop }
+    if ($old -eq '' -or $old -eq $id) { return $false }
+    $o = $old -split ' '; $n = $id -split ' '      # a clock correction can shift the boot time a little: same sign-in
+    try { if ($o[0] -eq $n[0] -and [math]::Abs(([datetime]$n[1] - [datetime]$o[1]).TotalMinutes) -le 5) { return $false } } catch {}
+    return $true
+  } catch { return $false }
+}
 function Set-StartMode {
-  if (Test-Path $hold) { Write-Log "started plugged in: ON HOLD, not changing anything"; if ($script:workLeft) { $script:owed = $true }; return }
+  if (Test-Path $hold) { Write-Log "started plugged in: ON HOLD, not changing anything"; if ($script:workLeft -or $script:newSignIn) { $script:owed = $true }; return }
+  if ($script:quietOn) { return }   # Step-Quiet has just set Silent
   $mode = Get-PerfMode
   if (-not $mode) { Start-Sleep -Seconds 3; $mode = Get-PerfMode }   # a bad read right after sign-in gets a second try
   if ($mode -eq 'Custom' -and $script:workLeft -and -not $script:leftover) {   # stopped during heavy work: start over from Balanced, unless a mode was picked by hand since
@@ -447,6 +495,10 @@ function Set-StartMode {
     Write-Log "started plugged in: still in the mode of $script:leftover"
     $script:active = $script:leftover; $script:owned = $true; $script:lastSeen = Get-Date
     try { Set-Content -Path $stateFile -Value $script:active -Encoding UTF8 } catch {}; return
+  }
+  if ($script:newSignIn) {      # a game that already runs was looked for before this (see the main loop)
+    if ($mode -eq 'Balanced') { Write-Log 'signed in: already Balanced'; Use-Mode 'Balanced'; return }      # and it stays Balanced when Synapse starts a moment later
+    Write-Log "signed in: it was $(if ($mode) { $mode } else { 'an unknown mode' }), BladeTune starts on Balanced"; Set-PowerSourceMode $true; return
   }
   if ($mode -eq 'Balanced' -or $mode -eq 'Custom') { Write-Log "started plugged in: already $mode, leaving it"; return }
   Write-Log ("started plugged in: still in {0}" -f $(if ($mode) { $mode } else { 'an unknown (battery) mode' }))
@@ -507,6 +559,7 @@ function Find-Trigger {
   $state = 0
   if ([BladeTuneWatcher.Shell]::SHQueryUserNotificationState([ref]$state) -eq 0 -and $state -eq 3) {
     $path = [BladeTuneWatcher.Shell]::ForegroundPath()
+    if ($path -and $MoviePlayers -contains [IO.Path]::GetFileNameWithoutExtension($path)) { return $null }   # a movie is not a game
     if ($path) { $t = "full-screen: $path"; $known = Get-GameProfile $t; if ($known -and $known.Kind -eq 'ignore') { return $null }; return $t }
   }
   return $null
@@ -537,6 +590,126 @@ function Test-WorkQuiet($list) {                 # a short burst doesn't count a
 }
 function Clear-Work { $script:workOn = $null; Remove-Item $workFile -ErrorAction SilentlyContinue }
 # Is the laptop still in the state this script left it in? $null = could not be read
+# The mode that is on, as "Custom/High/Low/Enable"; $null when it can't be read
+function Get-Levels {
+  $st = Invoke-Bh status 2>&1 | Out-String; if ($st -notmatch 'Performance:\s*(\w+)') { return $null }; $r = @($Matches[1])
+  foreach ($k in 'CPU Boost', 'GPU Boost', 'Max Fan') { $r += if ($r[0] -eq 'Custom' -and $st -match "${k}:\s*(\w+)") { $Matches[1] } else { '' } }
+  return $r -join '/'
+}
+function Set-Levels([string]$levels) {
+  $v = $levels -split '/'
+  if ($v[0] -ne 'Custom') { Invoke-Bh set perf $v[0].ToLower() 2>&1 | Out-Null; return }
+  Invoke-Bh set perf custom 2>&1 | Out-Null; Invoke-Bh set cpu $v[1].ToLower() 2>&1 | Out-Null; Invoke-Bh set gpu $v[2].ToLower() 2>&1 | Out-Null
+  Invoke-Bh set fan max $(if ($v[3] -eq 'Enable') { 'enable' } else { 'disable' }) 2>&1 | Out-Null
+}
+function Get-LevelText([string]$levels) { $v = $levels -split '/'; if ($v[0] -eq 'Custom') { "CPU $($v[1].ToLower()), GPU $($v[2].ToLower())" } else { $v[0] } }
+# Know the mode before Synapse touches it: read right after every change made here or in BladeTune. Any other change (picked in Synapse)
+# counts once it has been there for 10 seconds, because Synapse also changes the mode by itself just before it closes.
+function Read-Synapse {
+  $note = $null
+  if ((Test-Path $pickFile) -and (Get-Item $pickFile).LastWriteTime -gt $script:synRead) { $note = "$(Get-Content $pickFile -TotalCount 1 -ErrorAction SilentlyContinue)".Trim(); if ($note -notmatch '^\w+/\w*/\w*/\w*$') { $note = $null } }
+  elseif ($script:synSets -ne $script:sets) { $note = Get-SetNote }
+  if ($note) {      # what was asked for counts; if the laptop says something else and that stays for 10 s, that counts
+    $script:synRead = Get-Date; $script:synSets = $script:sets; $script:synPend = $null; $script:synWas = $note
+    if (-not $script:synGuard) { $is = Get-Levels; if ($is -and $is -ne $note) { $script:synPend = $is; $script:synPendAt = Get-Date } }; return
+  }
+  $script:synRead = Get-Date; $script:synSets = $script:sets; $script:synPend = $null; $script:synWas = $null
+  for ($i = 0; $i -lt 3 -and -not $script:synWas; $i++) { if ($i) { Start-Sleep -Milliseconds 300 }; $script:synWas = Get-Levels }
+}
+function Test-SynapseStale { $script:synSets -ne $script:sets -or ((Test-Path $pickFile) -and (Get-Item $pickFile).LastWriteTime -gt $script:synRead) }
+function Step-SynapsePick {
+  $script:synRead = Get-Date; $is = Get-Levels; if (-not $is) { return }
+  if (-not $script:synWas) { $script:synWas = $is }
+  if ($is -eq $script:synWas) { $script:synPend = $null }
+  elseif ($is -ne $script:synPend) { $script:synPend = $is; $script:synPendAt = Get-Date }
+  elseif (((Get-Date) - $script:synPendAt).TotalSeconds -ge 10) { $script:synWas = $is; $script:synPend = $null }
+}
+function Set-SynapseBack { Set-Levels $script:synWas; $script:synSets = $script:sets; Start-Sleep -Milliseconds 700; return (Get-Levels) }   # not a new mode, so nothing to read again
+# When did Synapse start? MinValue = it isn't running
+function Get-SynapseStart {
+  $t = [datetime]::MinValue
+  foreach ($p in @(Get-Process -Name RazerAppEngine -ErrorAction SilentlyContinue)) { try { if ($t -eq [datetime]::MinValue -or $p.StartTime -lt $t) { $t = $p.StartTime } } catch {} }
+  return $t
+}
+function Start-SynapseGuard { $script:synGuard = Get-Date; $script:synFixes = 0; $script:synFrom = ''; $script:synLast = $null; $script:synPend = $null; $script:synUntil = [datetime]::MinValue }
+# Synapse closed, started or restarted. Closing it resets the laptop; starting it runs through all the modes and then
+# sets its own, about 15 s in. So for 30 s every change is put back, and up to 90 s while its window is not open (nobody can have picked there).
+function Step-SynapseGuard([bool]$shown) {
+  $script:synBusy = $false; $age = ((Get-Date) - $script:synGuard).TotalSeconds
+  if (Test-SynapseStale) { Read-Synapse; $script:synLast = $null; $script:synFixes = 0; return }      # a new mode from here or from BladeTune: that one counts now
+  if (-not $script:synWas) { if (((Get-Date) - $script:synApp).TotalSeconds -ge 20) { Read-Synapse }; if (-not $script:synWas -and $age -ge $SynapseSettle) { $script:synGuard = $null; $script:synShown = $shown }; return }      # nothing known yet (sign-in): wait until Synapse is done
+  $is = Get-Levels
+  if ($age -ge $SynapseSettle -or ($age -ge $SynapseStart -and $shown)) {
+    if (-not $is -and $age -lt $SynapseSettle + 20) { return }
+    $script:synGuard = $null; $script:synShown = $shown -and ((Get-Date) - $script:synWin).TotalSeconds -ge 10; $what = if ($script:synApp -eq [datetime]::MinValue) { 'closed' } else { 'started' }
+    if ($script:synFixes -and $is -eq $script:synWas) { Write-Log "Synapse $what and changed the mode: $($script:synWas) -> $($script:synFrom). Put back" }
+    elseif ($script:synFixes -and -not ($shown -and -not $script:synShown)) {      # its window just opened: the rule for that takes over
+      Write-Log "  PROBLEM: Synapse $what and changed the mode: $($script:synWas) -> $($script:synFrom). Putting it back did not work, it is $is"
+      Show-Toast 'Synapse changed the performance mode' "BladeTune could not put $(Get-LevelText $script:synWas) back. Pick the mode again."
+    }
+    return
+  }
+  if (-not $is) { return }                                                        # Synapse is talking to the laptop: next time
+  if ($is -eq $script:synWas) { $script:synLast = $null; return }
+  if (Test-Path $hold) { Write-Log "Synapse changed the mode: $($script:synWas) -> $is. ON HOLD, leaving it"; $script:synGuard = $null; $script:synShown = $shown; return }
+  $script:synBusy = $true
+  if ($is -ne $script:synLast) { $script:synLast = $is; return }                  # still changing: wait until it stays the same for a moment
+  if (-not $script:synFixes) { $script:synFrom = $is }
+  $script:synFixes++; $script:synLast = $null; [void](Set-SynapseBack)
+}
+function Step-Synapse {
+  $shown = [BladeTuneWatcher.Shell]::Shown($SynapseTitle); $app = Get-SynapseStart
+  if (-not $shown) { $script:synWin = $null } elseif (-not $script:synWin) { $script:synWin = Get-Date }
+  if ($app -ne $script:synApp) { $script:synApp = $app; Start-SynapseGuard }
+  if ($script:synGuard) { Step-SynapseGuard $shown; return }
+  $script:synBusy = $false
+  if (Test-SynapseStale) { Read-Synapse; if (-not $shown) { $script:synShown = $false; return } }
+  if (-not $shown) {
+    if ($script:synShown -or $script:synPend -or ((-not $script:active -or -not $script:synWas) -and ((Get-Date) - $script:synRead).TotalSeconds -ge 30)) { Step-SynapsePick }
+    $script:synShown = $false; return
+  }
+  # its window just opened: that can change the mode too, once
+  if (-not $script:synShown) {
+    $script:synShown = $true; $script:synUntil = (Get-Date).AddSeconds($SynapseSeconds); $script:synTries = 0
+    if ($script:synPend -and ((Get-Date) - $script:synPendAt).TotalSeconds -ge 4) { $script:synWas = $script:synPend }; $script:synPend = $null      # picked in Synapse just before its window was closed
+  }
+  if ((Get-Date) -gt $script:synUntil) { if ($script:synPend -or ((Get-Date) - $script:synRead).TotalSeconds -ge 4) { Step-SynapsePick }; return }
+  if (-not $script:synWas) { Read-Synapse; return }
+  $is = Get-Levels; $was = $script:synWas; if (-not $is -or $is -eq $was) { return }
+  if (Test-Path $hold) { $script:synUntil = [datetime]::MinValue; Write-Log "Synapse opened and changed the mode: $was -> $is. ON HOLD, leaving it"; return }
+  $script:synTries++; $now = Set-SynapseBack
+  if ($now -eq $was) {
+    $script:synUntil = [datetime]::MinValue; Write-Log "Synapse opened and changed the mode: $was -> $is. Put back"
+    Show-Toast 'Synapse changed the performance mode' "Opening it switched to $(Get-LevelText $is). BladeTune put $(Get-LevelText $was) back."
+  } elseif ($script:synTries -ge 5) {
+    $script:synUntil = [datetime]::MinValue; Write-Log "  PROBLEM: Synapse opened and changed the mode: $was -> $is. Putting it back did not work, it is $now"
+    Show-Toast 'Synapse changed the performance mode' "Opening it switched to $(Get-LevelText $is), and BladeTune could not switch back. Close Synapse and pick the mode again."
+  }
+}
+
+# Backup looks after this script started: is the laptop really in the mode it should be in? A game: its own mode. No game after
+# a new sign-in: Balanced, or Silent on battery. Quiet mode: Silent. Left alone: a mode picked in BladeTune, and everything once Synapse's window was open.
+$StartChecks = @(30, 60, 120)      # seconds
+function Step-StartCheck([bool]$ac) {
+  if (-not $script:startLeft.Count) { return }
+  if ($script:synWin) { $script:startHand = $true }
+  if (((Get-Date) - $script:startedAt).TotalSeconds -lt $script:startLeft[0] -or $script:synBusy) { return }
+  $at = $script:startLeft[0]; $script:startLeft = @($script:startLeft | Select-Object -Skip 1)
+  if ($script:startHand -or (Test-Path $hold) -or $script:movieWas -or $script:workOn -or $script:workBlock) { return }
+  $p = if ($script:active) { Get-GameProfile $script:active } else { $null }
+  $want = if ($script:quietOn -or (-not $ac -and -not ($p -and (Test-BatteryGames)))) { 'Silent' } elseif ($p) { switch ($p.Kind) { 'custom' { 'Custom' } 'silent' { 'Silent' } default { 'Balanced' } } } else { 'Balanced' }
+  if ($want -eq 'Custom' -and -not $script:gameProfile) { return }
+  if (-not $p -and -not $script:quietOn) {
+    if (-not $script:newSignIn) { return }
+    if ((Test-Path $pickFile) -and (Get-Item $pickFile).LastWriteTime -gt $script:startedAt) { return }
+  }
+  $bad = Test-PerfState $want; $bad = @($bad | Where-Object { $_ -notmatch 'power limit' })
+  if (-not $bad.Count) { if ($want -ne 'Custom') { Use-Mode $want }; Write-Log "check after $at s: right ($script:lastState)"; return }
+  Write-Log "check after $at s: should be $want$(if ($p) { ' for the game' })"
+  if ($want -ne 'Custom' -and $script:lastState -match '^mode Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
+  Confirm-PerfState $want
+}
+
 function Test-WorkMode {
   $st = Invoke-Bh status 2>&1 | Out-String; if ($st -notmatch 'Performance:\s*(\w+)') { return $null }; $mode = $Matches[1]
   if (-not $script:workOn) { return $mode -eq 'Balanced' }
@@ -544,7 +717,8 @@ function Test-WorkMode {
   return $mode -eq 'Custom' -and $c -eq $script:workOn.Cpu -and $g -eq $script:workOn.Gpu -and $f -ne 'Enable'
 }
 function Test-WorkByHand {   # $true = someone picked another mode: leave it alone until the work is done
-  $ok = Test-WorkMode; if ($null -eq $ok) { return $null }; if ($ok) { return $false }
+  $ok = Test-WorkMode; if ($null -eq $ok) { return $null }; if ($ok) { $script:workHand = $null; return $false }
+  if (-not $script:workHand -or ((Get-Date) - $script:workHand).TotalSeconds -gt 40) { $script:workHand = Get-Date }; if (((Get-Date) - $script:workHand).TotalSeconds -lt 8) { return $null }; $script:workHand = $null
   Write-Log "heavy work: the mode was picked by hand, leaving it"; $script:workBlock = $true; Clear-Work; return $true
 }
 # medium/medium is what Balanced gives, so that means: back to Balanced
@@ -570,11 +744,145 @@ function Step-Work {   # every scan while no game runs, plugged in, not on hold
   $script:workScan++; $script:workLast = Get-Date
   $on = $script:workOn; $quietC = Test-WorkQuiet $script:workCpu; $quietG = Test-WorkQuiet $script:workGpu
   if ($script:workBlock) { if ($quietC -and $quietG) { $script:workBlock = $false }; return }
-  if ($on -and $script:workScan % 5 -eq 0 -and (Test-WorkByHand)) { return }
+  if ($on -and ($script:workScan % 5 -eq 0 -or $script:workHand) -and (Test-WorkByHand)) { return }
   $cpu = if ($on) { $on.Cpu } else { 'medium' }; $gpu = if ($on) { $on.Gpu } else { 'medium' }; $old = "$cpu/$gpu"
   if ($cpu -ne 'high') { if (Test-WorkHeld $script:workCpu 8) { $cpu = 'high' } } elseif ($quietC) { $cpu = 'medium' }
   if ($gpu -ne 'high') { if (Test-WorkHeld $script:workGpu 3) { $gpu = 'high' } } elseif ($quietG) { $gpu = 'medium' }
   if ("$cpu/$gpu" -ne $old) { Set-Work $cpu $gpu; $script:workLast = Get-Date }
+}
+
+# ---- a movie: Silent for as long as it plays and no game runs (see the Movies rule at the top) ----
+function Test-Movie {
+  foreach ($n in $MoviePlayers) { foreach ($p in [System.Diagnostics.Process]::GetProcessesByName($n)) {
+    $ended = $false; $title = ''; try { $ended = $p.HasExited; $title = $p.MainWindowTitle } catch {}
+    if (-not $ended -and $title -ne $MovieIdleTitle) { return $true }
+  } }
+  return $false
+}
+function Clear-Movie { $script:movieWas = ''; $script:movieCount = 0 }
+function Step-Movie {   # every scan while no game runs, plugged in, not on hold
+  $is = -not (Test-Path $movieOff) -and (Test-Movie)
+  if ($is -eq [bool]$script:movieWas) { $script:movieCount = 0; return }
+  $script:movieCount++; if ($script:movieCount -lt $(if ($is) { 2 } else { 4 })) { return }   # the next video in a playlist is not the end
+  $script:movieCount = 0
+  if ($is) {
+    $was = if ($script:workOn -and (Test-WorkMode)) { 'Balanced///' } else { Get-Levels }
+    if (-not $was) { return }                                                                 # could not be read: again at the next scans
+    Clear-Work; $script:movieWas = $was
+    if ($was -like 'Silent/*') { Write-Log 'movie: already Silent, leaving it'; return }
+    if ($was -like 'Custom/*') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
+    Write-Log "movie: $(Get-LevelText $was) -> Silent"; Set-PerfMode 'silent'; Confirm-PerfState 'Silent'
+    return
+  }
+  $was = $script:movieWas; Clear-Movie
+  if ($was -like 'Silent/*') { Write-Log 'movie is over: it was Silent before, leaving it'; return }
+  $now = Get-PerfMode
+  if ($now -and $now -ne 'Silent' -and -not ($script:synGuard -and $script:synWas -like 'Silent/*')) { Write-Log "movie is over: $now was picked by hand, leaving it"; return }
+  Write-Log "movie is over: Silent -> $(Get-LevelText $was)"; Set-Levels $was; Confirm-PerfState ($was -split '/')[0]
+}
+# A game takes over from a movie. It gets its own mode; one without a mode must not be stuck in Silent, now or after it closes.
+function Stop-Movie([string]$trigger, [bool]$ac) {
+  $was = $script:movieWas; Clear-Movie
+  if ($was -like 'Silent/*' -or -not $ac) { return }
+  $p = Get-GameProfile $trigger
+  if ((Test-Path $hold) -or ($p -and $p.Kind -eq 'silent')) { $script:owned = $true; return }      # Balanced again when the game closes
+  if (-not $p -and (($script:synGuard -and $script:synWas -like 'Silent/*') -or (Get-PerfMode) -eq 'Silent')) { Write-Log "movie: a game without a mode started, Silent -> $(Get-LevelText $was)"; Set-Levels $was; Confirm-PerfState ($was -split '/')[0] }
+}
+
+# ---- quiet mode: Silent for everything until it is over (see the Quiet rule at the top) ----
+function Set-Quiet([string]$why) {
+  $mode = Get-PerfMode
+  if ($mode -eq 'Silent') { Write-Log "${why}: quiet mode, already Silent"; Use-Mode 'Silent'; return }
+  if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }   # only possible while still in Custom
+  Write-Log ("{0}: quiet mode, {1} -> Silent" -f $why, $(if ($mode) { $mode } else { 'unknown mode' })); Set-PerfMode 'silent'; Confirm-PerfState 'Silent'
+}
+# Was the PC turned off or restarted since then? Windows notes every start: 0 = full, 1 = fast startup (a normal "Shut down"), 2 = back from hibernation, which doesn't count
+function Test-PowerCycle([datetime]$since) {
+  try { return @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Boot'; Id = 27; StartTime = $since } -ErrorAction Stop | Where-Object { @(0, 1) -contains [int]$_.Properties[0].Value }).Count -gt 0 }
+  catch { if ("$($_.FullyQualifiedErrorId)" -like 'NoMatchingEventsFound*') { return $false } }
+  try { return (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime -gt $since } catch { return $false }
+}
+function Read-Quiet([string]$text) {
+  $f = $text -split "`t"; $c = [Globalization.CultureInfo]::InvariantCulture; if ($f.Count -ne 3) { return $null }
+  try {
+    $q = @{ Kind = $f[0]; Since = [datetime]::ParseExact($f[2], 'yyyy-MM-ddTHH:mm:ss', $c); Until = [datetime]::MaxValue }
+    if ($q.Kind -eq 'time') { $q.Until = [datetime]::ParseExact($f[1], 'yyyy-MM-ddTHH:mm:ss', $c) } elseif (@('power', 'manual') -notcontains $q.Kind) { return $null }
+    return $q
+  } catch { return $null }
+}
+function Step-Quiet {   # every scan, before everything else
+  $text = ''
+  if (Test-Path -LiteralPath $quietFile) { try { $text = [IO.File]::ReadAllText($quietFile).Trim([char]0xFEFF, "`r", "`n", ' ') } catch { return } }   # being written right now: at the next scan
+  $new = $text -ne $script:quietText; $script:quietText = $text
+  $q = if ($text) { Read-Quiet $text } else { $null }
+  if ($text -and -not $q -and $new) { Write-Log 'quiet.txt is not understood, so there is no quiet mode' }
+  $over = $q -and ((Get-Date) -ge $q.Until -or ($q.Kind -ne 'manual' -and $new -and (Test-PowerCycle $q.Since)))   # a power cycle ends this script too, so one look at a file it has not seen yet is enough
+  if ($q -and -not $over) {
+    if (-not $script:quietOn) {
+      $script:quietOn = $true; $script:quietWait = $false; Write-Log ("quiet mode is on" + $(if ($q.Kind -eq 'time') { ' until {0:MM-dd HH:mm}' -f $q.Until } elseif ($q.Kind -eq 'power') { ' until the PC is powered on again' }))
+      Clear-Work; Clear-Movie; Set-CpuCap $false; $script:gameProfile = $null; $script:usedLift = ''; $script:batteryOwned = $false; Remove-Item $liftFile -ErrorAction SilentlyContinue
+      if (Test-Path $hold) { Write-Log '  ON HOLD, not changing anything'; $script:owed = $true } else { Set-Quiet 'now' }
+    }
+    return
+  }
+  if ($over) {
+    if ($script:quietOn -and $script:active) { if (-not $script:quietWait) { $script:quietWait = $true; Write-Log 'quiet mode: the time is up, it ends when the game closes' }; return }
+    Remove-Item -LiteralPath $quietFile -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $quietFile) { return }; $script:quietText = ''
+  }
+  if (-not $script:quietOn) { if ($over) { Write-Log $(if ($q.Kind -eq 'power' -or (Get-Date) -lt $q.Until) { 'quiet mode is over: the PC was powered on again' } else { 'quiet mode is over: its time ran out while the PC was off' }) }; return }   # just started: the normal start-up takes it from here
+  $script:quietOn = $false; $script:quietWait = $false; Write-Log 'quiet mode is over'
+  if (Test-Path $hold) { $script:owed = $true; return }
+  if ($script:active) { $script:active = $null; return }             # turned off while playing: counts as a new start, so the game gets its own mode
+  $now = Get-PerfMode
+  if (Test-OnAC) { if ($now -eq 'Silent' -or -not $now -or ($script:synGuard -and $script:synWas -like 'Silent/*')) { Write-Log '  Silent -> Balanced'; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced' } else { Write-Log "  $now was picked by hand, leaving it"; Use-Mode '' } }
+  if ($over) { Show-Toast 'Quiet mode is over' 'The time is up. Games get their own mode and fans again.' }
+}
+
+# ---- quiet mode: the laptop screen at 60 Hz ----
+$PanelSeconds = 30         # seconds between tries while the laptop screen is off, and between looks whether it still is on
+$PanelSettle = 8           # seconds after plugging in or out: Synapse switches the screen then too (60 Hz on battery, the old rate when plugged in), so look after it is done
+function Show-Rate([string]$text) {   # the small "60 Hz" message at the bottom right, like Synapse's own
+  if ((Test-Path (Join-Path $here 'toasts-off')) -or -not (Test-Path -LiteralPath $askApp)) { return }
+  try { Start-Process -FilePath $askApp -ArgumentList '-rate', "`"$text`"" } catch { Write-Log ("  (rate message failed: " + $_.Exception.Message + ')') }
+}
+function Step-Panel([bool]$game, [bool]$ac) {   # every scan, once it is known whether a game runs
+  if ($null -ne $script:panelAC -and $ac -ne $script:panelAC) { $script:panelNow = $null; $script:panelFix = $true; $script:panelNext = (Get-Date).AddSeconds($PanelSettle) }
+  $script:panelAC = $ac
+  if (-not (Test-Path -LiteralPath $panelExe) -or (Test-Path $hold) -or (Get-Date) -lt $script:panelNext) { return }
+  $want = if ($script:quietOn -and -not (Test-Path -LiteralPath $panelOffFile)) { '60' } else { '' }
+  if ($null -eq $script:panelNow -and -not $want -and -not (Test-Path -LiteralPath $panelBack)) { $script:panelNow = '' }   # nothing to undo
+  if ($game -and -not ($script:panelFix -and $want)) { return }
+  if (-not $want -and -not $ac -and (Test-Path -LiteralPath $panelBack)) { return }   # quiet mode ended on battery: Synapse keeps 60 Hz there, so the old rate waits for the charger
+  if ($want -eq $script:panelNow) {
+    if (-not $want -or (Get-Date) -lt $script:panelLook) { return }
+    $script:panelLook = (Get-Date).AddSeconds($PanelSeconds); & $panelExe read 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 3) { $script:panelNow = $null }          # screen off (docked): it comes back at its normal rate, so set it again then. A rate picked by hand is left alone.
+    return
+  }
+  $out = (& $panelExe $(if ($want) { @('on', $want) } else { 'off' }) 2>&1 | Out-String).Trim(); $code = $LASTEXITCODE
+  if ($code -eq 0) { if ($out -match '-> (\d+ Hz)') { Show-Rate $Matches[1] }; $script:panelNow = $want; $script:panelFix = $false; $script:panelTries = 0; $script:panelLook = (Get-Date).AddSeconds($PanelSeconds); Write-Log $(if ($want) { "quiet mode: laptop screen at 60 Hz ($out)" } else { "laptop screen: normal rate again ($out)" }); return }
+  $script:panelNext = (Get-Date).AddSeconds($PanelSeconds)
+  if ($code -ne 3) { $script:panelTries++; if ($script:panelTries -ge 5) { $script:panelNext = (Get-Date).AddMinutes(10) }; if ($script:panelTries -le 5) { Write-Log "PROBLEM with the screen rate, trying again: $out" } }
+}
+
+# ---- the recorder: start it again if it is gone (it has no one else; see the Recorder rule at the top) ----
+function Test-Recorder { $m = $null; try { $on = [Threading.Mutex]::TryOpenExisting($recMutex, [ref]$m) } catch { $on = $true }; if ($m) { $m.Dispose() }; return $on }
+function Step-Recorder {
+  $now = Get-Date
+  if ($now -lt $script:recNext) { return }
+  $script:recNext = $now.AddSeconds(10)
+  if ((Test-Recorder) -or -not (Test-Path -LiteralPath $recStart)) { $script:recMiss = 0; return }
+  $script:recMiss++; if ($script:recMiss -lt 2) { return }             # gone at two looks in a row
+  $script:recMiss = 0
+  $script:recTries = @($script:recTries | Where-Object { ($now - $_).TotalMinutes -lt 60 })
+  if ($script:recTries.Count -ge 3) {
+    if (-not $script:recGaveUp) { $script:recGaveUp = $true; Write-Log 'PROBLEM: the recorder keeps stopping (3 restarts in an hour), leaving it off for now'
+      Show-Toast 'BladeTune: recorder keeps stopping' 'Games still get their mode, but nothing is recorded or learned for now. BladeTune tries again within an hour.' }
+    return
+  }
+  $script:recGaveUp = $false; $script:recTries += $now; $script:recNext = $now.AddSeconds(60)   # it needs a while to get going
+  Write-Log "the recorder had stopped, starting it again ($($script:recTries.Count) of 3 this hour)"
+  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $recStart)
 }
 
 # one copy only
@@ -601,18 +909,28 @@ $usedList = $null      # the list's timestamp when the mode was applied
 $newName = $null; $newCount = 0   # a different game seen while a game runs (see below)
 $lastSeen = [datetime]::MinValue
 $usedLift = ''        # the extra levels in use (see Get-Lift)
+$sets = 0; $synSets = 0; $synWas = $null; $synRead = (Get-Date).AddSeconds(-25); $synUntil = [datetime]::MinValue; $synShown = [BladeTuneWatcher.Shell]::Shown($SynapseTitle)   # see Step-Synapse
+$newSignIn = Test-NewSignIn; if ($newSignIn) { $leftover = ''; $workLeft = $null }; $startedAt = Get-Date; $startLeft = $StartChecks; $startHand = $false; $synWin = $null; $workHand = $null; $synApp = Get-SynapseStart; $synGuard = $null; $synBusy = $false; $synPend = $null; $synPendAt = $null; $synLast = $null; $synFixes = 0; $synFrom = ''; $synTries = 0
+if (((Get-Date) - $synApp).TotalSeconds -lt $SynapseSettle) { Start-SynapseGuard }   # both start at sign-in
 $workOn = $null        # the extra levels for heavy work in use (see Step-Work)
 $workBlock = $false    # a mode was picked by hand during heavy work
 $workLast = [datetime]::MinValue; $workScan = 0; $workCpu = $null; $workGpu = $null
+$movieWas = ''; $movieCount = 0   # the mode from before the movie (see Step-Movie); '' = no movie
+$quietOn = $false; $quietWait = $false; $quietText = ''   # see Step-Quiet
+$panelNow = $null; $panelNext = [datetime]::MinValue; $panelLook = [datetime]::MinValue; $panelTries = 0; $panelAC = $null; $panelFix = $false   # see Step-Panel
 $held = $false; $heldAC = $null; $owed = $false   # hold is on; power source when it went on; a game closed meanwhile
+$recNext = (Get-Date).AddSeconds(90); $recMiss = 0; $recTries = @(); $recGaveUp = $false   # see Step-Recorder; at sign-in the recorder is still starting
 
 while ($true) {
   try {
     if (Test-Path $pause) { Start-Sleep -Seconds $PollSeconds; continue }
+    Step-Quiet
     $onAC = Test-OnAC
     if ($onAC -ne $lastOnAC) {
       # at start: battery setup if on battery, otherwise only leave Silent/battery mode; afterwards: every plug/unplug
-      if ($null -eq $lastOnAC -and $onAC) { Set-StartMode } else { Set-PowerSourceMode $onAC }
+      $first = if ($null -eq $lastOnAC -and $newSignIn -and -not $quietOn -and -not (Test-Path $hold) -and ($onAC -or (Test-BatteryGames))) { Find-Trigger }
+      if ($first -and (Get-GameProfile $first)) { Write-Log "signed in: a game already runs, so it gets its own mode"; if ($onAC) { Set-CpuCap $false } }
+      elseif ($null -eq $lastOnAC -and $onAC) { Set-StartMode } else { Set-PowerSourceMode $onAC }
       $lastOnAC = $onAC
     }
     $trigger = Find-Trigger
@@ -624,11 +942,15 @@ while ($true) {
       $owed = $false
     }
 
+    Step-Panel ([bool]$trigger) $onAC
+    Step-Synapse
+    Step-Recorder
     if ($trigger -and $workOn) {
       # a game takes over from heavy work: it gets its own mode below. One without a mode must not inherit the extra power.
-      if ($onAC -and -not (Test-Path $hold) -and -not (Get-GameProfile $trigger) -and (Test-WorkMode)) { Write-Log 'heavy work: a game without a mode started, Custom -> Balanced'; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced' }
+      if ($onAC -and -not (Test-Path $hold) -and -not (Get-GameProfile $trigger)) { if (Test-WorkMode) { Write-Log 'heavy work: a game without a mode started, Custom -> Balanced'; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced' } elseif ($synGuard) { Use-Mode 'Balanced' } }
       Clear-Work
     }
+    if ($trigger -and $movieWas) { Stop-Movie $trigger $onAC }
     if ($trigger) {
       $lastSeen = Get-Date
       if (-not $active) {
@@ -637,13 +959,14 @@ while ($true) {
         try { Set-Content -Path $stateFile -Value $trigger -Encoding UTF8 } catch {}
         if (Test-Path $hold) {
           [void](Test-PerfState 'Custom'); Write-Log "start ($trigger): ON HOLD, not changing anything ($script:lastState)"
+        } elseif ($quietOn) { Set-Quiet "start ($trigger)"
         } elseif ($onAC -or (Test-BatteryGames)) {
           if ($onAC) { Test-GpuCapOff }
           Start-GameMode $trigger 'start'
         } else { Write-Log "start ($trigger): on battery, staying on Silent (switched off)" }
         $activeKey = Get-GameKey $trigger; $usedList = $script:listTime; $newName = $null; $newCount = 0
       }
-      elseif (($onAC -or (Test-BatteryGames)) -and -not (Test-Path $hold)) {
+      elseif (($onAC -or (Test-BatteryGames)) -and -not (Test-Path $hold) -and -not $quietOn) {
         $key = Get-GameKey $trigger
         if ($key -ne $activeKey) {
           # another game took over without a gap: use its mode once it has been the one seen for 3 scans in a row
@@ -668,9 +991,10 @@ while ($true) {
       # even if Custom/Boost/max fans were set by hand in Synapse
       $mode = Get-PerfMode
       if (Test-Path $hold) { Write-Log "end ($active): ON HOLD, leaving mode $mode as it is"; $owed = $owned -or $mode -eq 'Custom' }
+      elseif ($quietOn) { Set-Quiet "end ($active)" }
       elseif (-not $onAC -and ($owned -or $mode -eq 'Custom')) {
         if ($mode -eq 'Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
-        Write-Log "end ($active): on battery, $mode -> Silent"; if ($mode -ne 'Silent') { Set-PerfMode 'silent' }
+        Write-Log "end ($active): on battery, $mode -> Silent"; if ($mode -ne 'Silent') { Set-PerfMode 'silent' } else { Use-Mode 'Silent' }
         Confirm-PerfState 'Silent'
       }
       elseif ($mode -eq 'Custom' -or ($owned -and $onAC -and (-not $mode -or $mode -eq 'Silent'))) {   # no mode = it could not be read: then what this script set counts
@@ -680,12 +1004,14 @@ while ($true) {
         Write-Log ("  max fans off: " + ($fo -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim())
         Write-Log ("end ($active): {0} -> Balanced" -f $(if ($mode) { $mode } else { 'unknown mode' })); Set-PerfMode 'balanced'
         Confirm-PerfState 'Balanced'
-      } else { Write-Log "end ($active): mode is $mode, leaving it" }
+      } else { Write-Log "end ($active): mode is $mode, leaving it"; if (-not $script:synGuard) { Use-Mode $mode } elseif ($script:synWas -like 'Custom/*') { Use-Mode 'Balanced' } }
       Set-CpuCap $false
       $active = $null; $activeKey = $null; $asked = @(); $owned = $false; $gameProfile = $null; $usedLift = ''
       Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
     }
-    elseif (-not $active -and $onAC -and -not (Test-Path $hold)) { Step-Work }
+    elseif (-not $active -and $onAC -and -not $synBusy -and -not (Test-Path $hold) -and -not $quietOn) { Step-Movie; if (-not $movieWas) { Step-Work } }
+    if ($synSets -ne $sets) { Read-Synapse }
+    Step-StartCheck $onAC
   } catch { Write-Log ("error: " + $_.Exception.Message) }
   Start-Sleep -Seconds $PollSeconds
 }

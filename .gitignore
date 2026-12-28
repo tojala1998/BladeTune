@@ -30,3 +30,10 @@ app/toasts-off
 app/claude-on
 app/startup-off/
 app/recordings/
+app/picked-now
+app/signed-in.txt
+app/quiet.txt
+app/quiet-60hz-off
+app/panelhz-before.txt
+app/movie-off
+*.obj

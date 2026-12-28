@@ -116,16 +116,12 @@ namespace BladeTuneRec { public static class Win {
   public static string Path(int pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return ""; try { StringBuilder s = new StringBuilder(1024); int n = 1024; return QueryFullProcessImageName(h, 0, s, ref n) ? s.ToString() : ""; } finally { CloseHandle(h); } }
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(int[] i);
   [DllImport("xinput1_4.dll")] static extern int XInputGetState(int n, byte[] s);
-  [DllImport("winmm.dll")] static extern int joyGetPosEx(int n, int[] i);
-  static int[][] joyWas = new int[4][];
+  // Not joyGetPosEx (winmm): it goes through dinput.dll, which corrupted this program's memory twice. Xbox pads come from XInput, PlayStation pads from Pad below.
   static int lastPad = Environment.TickCount - 86400000;
   public static double InputAge() {
     int now = Environment.TickCount;
     try { for (int n = 0; n < 4; n++) { byte[] s = new byte[16]; if (XInputGetState(n, s) != 0) continue;
       if (s[4] != 0 || s[5] != 0 || s[6] > 30 || s[7] > 30) lastPad = now; for (int k = 8; k < 16; k += 2) if (Math.Abs((int)BitConverter.ToInt16(s, k)) > 9000) lastPad = now; } } catch { }
-    try { for (int n = 0; n < 4; n++) { int[] j = new int[13]; j[0] = 52; j[1] = 255; if (joyGetPosEx(n, j) != 0) continue;    // pads Windows does not show as Xbox controllers
-      int[] w = joyWas[n]; joyWas[n] = j;                                 // only a CHANGE counts: keyboards and mice can be listed here too, with fixed values
-      if (w != null && (j[8] != w[8] || j[10] != w[10] || Math.Abs(j[2] - w[2]) > 3000 || Math.Abs(j[3] - w[3]) > 3000)) lastPad = now; } } catch { }
     Pad.Want(); if (Pad.Last > lastPad) lastPad = Pad.Last;
     int[] l = { 8, 0 }; int age = GetLastInputInfo(l) ? now - l[1] : int.MaxValue; return Math.Max(0, Math.Min(age, now - lastPad)) / 1000.0; }
   public static double PadAge() { return Math.Max(0, Environment.TickCount - lastPad) / 1000.0; }   // the controller alone, as InputAge last saw it

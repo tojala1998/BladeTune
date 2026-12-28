@@ -27,7 +27,7 @@
 //     per session: far too slow with the GPU flat out or the CPU holding it back = a higher mode; 10 minutes at a steady full FPS with most of
 //     even the battery's power unused = a lower one. No try is judged on battery; plugged-in play checks the result.
 //   - Changes are silent while playing.
-//   - Nothing happens while "hold" or "learn-off" exists next to this file, or when label.txt is not "stock" (tuning runs).
+//   - Nothing happens while "hold", "quiet.txt" or "learn-off" exists next to this file, or when label.txt is not "stock" (tuning runs).
 // Memory: game-learned.txt (per game), game-live.txt (this session). Log: BladeTune.log.
 using System; using System.Collections.Generic; using System.Globalization; using System.IO; using System.Text; using System.Text.RegularExpressions; using System.Threading;
 static partial class GameMode {
@@ -68,8 +68,8 @@ static partial class GameMode {
   }
 
   // ---- the readings that count ----
-  class Reading { public DateTime T; public bool Intel, Held; public double Fps, Worst, GpuW, GpuLimit, GpuUse, CpuUse, CpuW, CpuT; }
-  static List<Reading> Read(string csv, string game, Mode cur, long tail, out DateTime now, out string screen, bool battery = false) {
+  class Reading { public DateTime T; public bool Intel, Held, Busy; public double Fps, Worst, GpuW, GpuLimit, GpuUse, CpuUse, CpuW, CpuT; }
+  static List<Reading> Read(string csv, string game, Mode cur, long tail, out DateTime now, out string screen, bool battery = false, bool busyToo = false) {
     now = DateTime.MinValue; screen = ""; List<Reading> r = new List<Reading>(); List<string> lines = new List<string>(); string head;
     using (FileStream f = new FileStream(csv, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
       byte[] h = new byte[4096]; int n = f.Read(h, 0, h.Length); string s = Encoding.UTF8.GetString(h, 0, n); int e = s.IndexOf('\n'); if (e < 0) return r; head = s.Substring(0, e).Trim('\r', '\uFEFF');
@@ -83,8 +83,8 @@ static partial class GameMode {
       List<string> v = CsvLine(line); if (v.Count != cols.Count) continue; DateTime t; if (!DateTime.TryParse(v[col["time"]], CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) continue; now = t;
       Func<string, double> num = delegate(string c) { return Num(v[col[c]]); };
       if (!Same(v[col["game_key"]], game) || !Same(v[col["razer_mode"]], want) || !Regex.IsMatch(v[col["label"]], "^(stock)?$", RegexOptions.IgnoreCase) || !(num("fps") > 0) || !(num("input_age_s") <= 10)) continue;
-      if (col.ContainsKey("other_cpu_pct") && num("other_cpu_pct") > OtherBusy || col.ContainsKey("other_gpu_pct") && num("other_gpu_pct") > OtherBusy) continue;                                           // something else was working (a build, an update, Claude): says nothing about the game
-      Reading x = new Reading { T = t, Fps = num("fps"), Worst = num("frametime_max_ms"), GpuW = num("gpu_power_w"), GpuLimit = num("gpu_power_limit_w"), GpuUse = num("gpu_util_pct"), CpuUse = num("cpu_util_pct"), CpuW = num("cpu_pkg_w"), CpuT = num("cpu_pkg_temp_c"), Held = col.ContainsKey("cpu_throttle") && Regex.IsMatch(v[col["cpu_throttle"]], @"Package[^|]*power-limit") };
+      if (col.ContainsKey("other_cpu_pct") && num("other_cpu_pct") > (busyToo ? OtherSome : OtherBusy) || col.ContainsKey("other_gpu_pct") && num("other_gpu_pct") > OtherBusy) continue;                                           // something else was working (a build, an update, Claude): says nothing about the game
+      Reading x = new Reading { T = t, Fps = num("fps"), Worst = num("frametime_max_ms"), GpuW = num("gpu_power_w"), GpuLimit = num("gpu_power_limit_w"), GpuUse = num("gpu_util_pct"), CpuUse = num("cpu_util_pct"), CpuW = num("cpu_pkg_w"), CpuT = num("cpu_pkg_temp_c"), Held = col.ContainsKey("cpu_throttle") && Regex.IsMatch(v[col["cpu_throttle"]], @"Package[^|]*power-limit"), Busy = col.ContainsKey("other_cpu_pct") && num("other_cpu_pct") > OtherBusy };
       if (double.IsNaN(x.GpuW) || double.IsNaN(x.GpuUse) || double.IsNaN(x.CpuUse)) continue;
       x.Intel = x.GpuUse < 3 && x.GpuW < 15;                                                                                       // drawn by the Intel graphics, the RTX is idle
       string a = v[col["fps_app"]]; int k; apps.TryGetValue(a, out k); apps[a] = k + 1; r.Add(x); app.Add(a); scr.Add(v[col["screen"]]);
@@ -97,6 +97,20 @@ static partial class GameMode {
   static double Pct(List<Reading> r, Converter<Reading, double> f, double p) { return Pct(r.ConvertAll(f), p); }
   // the latest so many minutes of real play, with the pauses in between left out
   static List<Reading> Played(List<Reading> r, double min) { double secs = 0; int i = r.Count - 1; for (; i > 0 && secs < min * 60; i--) { double g = (r[i].T - r[i - 1].T).TotalSeconds; if (g > 0 && g <= 5) secs += g; } return i <= 0 ? r : r.GetRange(i, r.Count - i); }
+  // Which seconds had nothing to gain from a faster processor? At the frame cap, or (GPU already on high) with the graphics card flat out.
+  // Second by second, so a game that goes from light scenes at the cap to heavy ones at the card's limit counts too.
+  static double CapFrom(List<Reading> r, string screen) {      // from how many FPS on it is at its cap; double.MaxValue: no cap seen
+    double hz = Num(Regex.Match(screen, @"@(\d+)$").Groups[1].Value), top = Pct(r, delegate(Reading x) { return x.Fps; }, 0.9); if (hz > 0 && top >= hz * 0.94) return hz * 0.94;
+    foreach (double c in new double[] { 30, 40, 60, 72, 90, 100, 120, 144, 165, 240 }) if (Math.Abs(top - c) <= c * 0.025 && Share(r, delegate(Reading x) { return Math.Abs(x.Fps - c) <= c * 0.025; }) >= 0.2 && Share(r, delegate(Reading x) { return x.Fps > c * 1.03; }) <= 0.02) return c * 0.975;
+    return double.MaxValue; }
+  // "busy" is a snapshot and jumps around, so at the power limit 75% is enough to TRY a lower mode; judging one asks for 90%, because a slower processor shows up there first
+  static double Spare(List<Reading> r, double cap, bool gpuHigh, double busy) { return Share(r, delegate(Reading x) { return x.Fps >= cap || gpuHigh && (x.GpuUse >= 95 || x.GpuUse >= busy && x.GpuLimit > 0 && x.GpuW >= x.GpuLimit - 6); }); }
+  static double Mean(List<Reading> r) { double t = 0; foreach (Reading x in r) t += x.Fps; return r.Count == 0 ? 0 : t / r.Count; }
+  static List<Reading> NotGpu(List<Reading> r) { return r.FindAll(delegate(Reading x) { return Spare(new List<Reading> { x }, double.MaxValue, true, 75) == 0; }); }      // the seconds the graphics card did not hold back
+  // The processor too slow in part of the scenes: over the last 10 minutes, at least 3 of 10 seconds neither at the cap nor held by the graphics card, and the card clearly waiting in them
+  static bool Short(List<Reading> calm, string screen, out Stats a) {
+    List<Reading> r = Played(calm, 10.2); a = Sum(r, screen); if (a.Minutes < 6 || a.Intel || a.Hot >= 0.3 || a.Over) return false; double cap = CapFrom(r, screen); List<Reading> slow = r.FindAll(delegate(Reading x) { return Spare(new List<Reading> { x }, cap, true, 75) == 0; });
+    return slow.Count >= r.Count * 0.3 && Pct(slow, delegate(Reading x) { return x.GpuUse; }, 0.5) < 80; }
   static double Share(List<Reading> r, Predicate<Reading> f) { return r.Count == 0 ? 0 : r.FindAll(f).Count / (double)r.Count; }
 
   class Stats { public double Minutes, Fps, GpuW, GpuUse, CpuUse, CpuW, Stutter, Pinned, Hot, Held; public double Top = double.MaxValue; public bool AtCap, Known, Intel, Over;    // Top: the most FPS the screen can show, Over: more than that; Known: a usual cap or the screen's own rate; AtCap also counts any other flat frame rate
@@ -106,7 +120,7 @@ static partial class GameMode {
     double fps = s.Fps = Pct(r, delegate(Reading x) { return x.Fps; }, 0.5), hz = Num(Regex.Match(screen, @"@(\d+)$").Groups[1].Value);
     if (hz > 0) { s.Top = hz * 1.03; s.Over = fps > s.Top; }
     s.GpuW = Pct(r, delegate(Reading x) { return x.GpuW; }, 0.95); s.GpuUse = Pct(r, delegate(Reading x) { return x.GpuUse; }, 0.5); s.CpuUse = Pct(r, delegate(Reading x) { return x.CpuUse; }, 0.5); s.CpuW = Pct(r, delegate(Reading x) { return x.CpuW; }, 0.95);
-    s.Stutter = Share(r, delegate(Reading x) { return x.Worst > 2500 / fps; }); s.Hot = Share(r, delegate(Reading x) { return x.CpuT >= 95; }); s.Held = Share(r, delegate(Reading x) { return x.Held; });
+    s.Stutter = Share(r, delegate(Reading x) { return x.Worst > 2500 / Math.Min(fps, x.Fps); }); s.Hot = Share(r, delegate(Reading x) { return x.CpuT >= 95; }); s.Held = Share(r, delegate(Reading x) { return x.Held; });
     s.Pinned = Share(r, delegate(Reading x) { return x.GpuLimit > 0 && x.GpuW >= x.GpuLimit - 6 && x.GpuUse >= 90; });
     // at its cap: a flat frame rate that the GPU is not the reason for
     bool near = hz > 0 && fps >= hz * 0.94 && fps <= hz * 1.03; foreach (double c in new double[] { 30, 40, 60, 72, 90, 100, 120, 144, 165, 240 }) if (Math.Abs(fps - c) <= c * 0.025) near = true;      // some engines run a 60 FPS cap at 58.8 (17 ms)
@@ -115,13 +129,13 @@ static partial class GameMode {
   }
 
   // ---- this session ----
-  class Now { public string Key, Start = "", Expect = "", Kind = "", Other = ""; public DateTime Since = DateTime.MinValue; public double Fps, Stutter, TrialFps, CpuW; public List<string> No = new List<string>(); }
+  class Now { public string Key, Start = "", Expect = "", Kind = "", Other = ""; public DateTime Since = DateTime.MinValue; public double Fps, Stutter, TrialFps, CpuW, Spare, Cap, Light; public List<string> No = new List<string>(); }
   static string NowFile { get { return Path.Combine(Dir, "game-live.txt"); } }
   static Now ReadNow(string key) {
-    try { string[] p = ReadShared(NowFile).TrimEnd('\r', '\n').Split('\t'); if (p.Length == 11 && p[0] == key) return new Now { Key = p[0], Start = p[1], Expect = p[2], Kind = p[3], Other = p[4], Since = new DateTime(long.Parse(p[5])), Fps = Num(p[6]), Stutter = Num(p[7]), TrialFps = Num(p[8]), No = Split(p[9]), CpuW = Num(p[10]) }; } catch { }
+    try { string[] p = ReadShared(NowFile).TrimEnd('\r', '\n').Split('\t'); if (p.Length >= 11 && p[0] == key) return new Now { Key = p[0], Start = p[1], Expect = p[2], Kind = p[3], Other = p[4], Since = new DateTime(long.Parse(p[5])), Fps = Num(p[6]), Stutter = Num(p[7]), TrialFps = Num(p[8]), No = Split(p[9]), CpuW = Num(p[10]), Spare = p.Length > 12 ? Num(p[11]) : 0, Cap = p.Length > 12 ? Num(p[12]) : 0, Light = p.Length > 13 ? Num(p[13]) : 0 }; } catch { }
     return null;
   }
-  static void WriteNow(Now n) { File.WriteAllText(NowFile, string.Join("\t", new string[] { n.Key, n.Start, n.Expect, n.Kind, n.Other, n.Since.Ticks.ToString(), Str(n.Fps), Str(n.Stutter), Str(n.TrialFps), Join(n.No), Str(n.CpuW) })); }
+  static void WriteNow(Now n) { File.WriteAllText(NowFile, string.Join("\t", new string[] { n.Key, n.Start, n.Expect, n.Kind, n.Other, n.Since.Ticks.ToString(), Str(n.Fps), Str(n.Stutter), Str(n.TrialFps), Join(n.No), Str(n.CpuW), Str(n.Spare), Str(n.Cap), Str(n.Light) })); }
 
   static string LevelNow(string game) { Mode c; string l; LevelModes(game, out c, out l); return c == null ? "" : c.Name; }
   // a crash or power loss in the middle of a try: put that game's mode back
@@ -131,7 +145,7 @@ static partial class GameMode {
       o.Kind = ""; WriteNow(o); } catch (Exception e) { Log(e); }
   }
 
-  static bool Off(string game) { return File.Exists(Path.Combine(Dir, "hold")) || File.Exists(Path.Combine(Dir, "learn-off")) || game == "" || NeverTuned(game); }
+  static bool Off(string game) { return File.Exists(Path.Combine(Dir, "hold")) || QuietText() != null || File.Exists(Path.Combine(Dir, "learn-off")) || game == "" || NeverTuned(game); }
   // a benchmark has to run in one fixed mode, or its scores can't be compared
   static bool NeverTuned(string game) { return Regex.IsMatch(game, "^Adobe apps$|3DMark|PCMark|benchmark|cinebench|geekbench|y-cruncher|superposition|furmark|kombustor|gravitymark|octanebench|^performancetest", RegexOptions.IgnoreCase) || BenchMode(game) != null; }
 
@@ -145,7 +159,7 @@ static partial class GameMode {
       n.Expect = listed; n.Kind = ""; n.No.Clear(); n.Since = DateTime.Now; string last0 = LastTime(csv); DateTime lt; if (DateTime.TryParse(last0, CultureInfo.InvariantCulture, DateTimeStyles.None, out lt)) n.Since = lt; WriteNow(n); return; }
     if (!OnAC) { OnBattery(csv, game, cur, modes, n, st); return; }
 
-    DateTime now; string screen; List<Reading> all = Read(csv, game, cur, 700000, out now, out screen); if (all.Count == 0 && n.Kind == "") return;
+    DateTime now; string screen; List<Reading> all = Read(csv, game, cur, 700000, out now, out screen, false, true); if (all.Count == 0 && n.Kind == "") return;
     if (screen != "" && st.Screen != screen) {
       if (st.Screen == "") { st.Screen = screen; WriteLearned(st); }
       else {                                                                                                                  // another screen: what was learned here before, and its mode, come back
@@ -156,7 +170,7 @@ static partial class GameMode {
         if (!Same(go, listed)) Save(game, go, false); n.Expect = go; n.Kind = ""; n.No.Clear(); n.Since = now; WriteNow(n); return;
       }
     }
-    DateTime settled = n.Since == DateTime.MinValue ? n.Since : n.Since.AddSeconds(15); all.RemoveAll(delegate(Reading r) { return r.T < settled; });
+    DateTime settled = n.Since == DateTime.MinValue ? n.Since : n.Since.AddSeconds(15); all.RemoveAll(delegate(Reading r) { return r.T < settled; }); List<Reading> calm = all.FindAll(delegate(Reading r) { return !r.Busy; });
     Func<double, List<Reading>> last = delegate(double min) { DateTime from = now.AddMinutes(-min); return all.FindAll(delegate(Reading r) { return r.T >= from; }); };
     Action<string, string, string> set = delegate(string pick, string kind, string said) {
       Mode c2; string l2; LevelModes(game, out c2, out l2); if (!Same(l2, listed)) return;                                      // picked by hand this very moment
@@ -168,15 +182,23 @@ static partial class GameMode {
     Action<string, bool> strike = delegate(string name, bool sure) { if (st.Locks.Contains(name)) return; if (sure || st.Locks.Remove("?" + name)) { st.Locks.Remove("?" + name); st.Locks.Add(name); } else st.Locks.Add("?" + name); };
 
     if (n.Kind != "") {                                                                                                        // a try is running
-      Stats s = Sum(all, screen); double held = (now - n.Since).TotalMinutes; string from = n.Other; Mode was = modes.Find(delegate(Mode m) { return Same(m.Name, from); }); if (was == null) { n.Kind = ""; WriteNow(n); return; }
+      List<Reading> seen = n.Kind == "up" ? calm : all; Stats s = Sum(seen, screen); double held = (now - n.Since).TotalMinutes; string from = n.Other; Mode was = modes.Find(delegate(Mode m) { return Same(m.Name, from); }); if (was == null) { n.Kind = ""; WriteNow(n); return; }
       if (n.Kind == "down") {
-        bool gpuLimit = cur.Gpu == 2 && s.Pinned >= 0.4, slow = !gpuLimit && s.Fps < n.Fps * 0.96, rough = s.Stutter > n.Stutter + 0.03;
+        // Lower FPS is fine only if the graphics card's setting is the same and the processor holds back no more seconds than before. With the cap from before the try: a lower flat rate is the lower mode, not a cap.
+        double hz1 = Num(Regex.Match(screen, @"@(\d+)$").Groups[1].Value), free = Spare(seen, n.Cap > 0 ? n.Cap : hz1 > 0 ? hz1 * 0.94 : double.MaxValue, cur.Gpu == 2, 90); bool known = was.Gpu == cur.Gpu && n.Spare >= 0.5, gpuLimit = known && free >= n.Spare - 0.1, worse = known && free < n.Spare - 0.2, noisy = Share(seen, delegate(Reading x) { return x.Busy; }) >= 0.3, slow = worse || !gpuLimit && s.Fps < n.Fps * 0.96, rough = s.Stutter > n.Stutter + 0.03;
         if (s.Minutes >= 3 && !slow && !rough) { keep("Keeping " + cur.Name + ": it runs as well as " + from + " did (" + Math.Round(s.Fps) + " FPS), with less heat and power."); return; }
-        if (s.Minutes >= 3 || s.Minutes >= 0.75 && !gpuLimit && s.Fps < n.Fps * 0.9) { n.TrialFps = slow ? s.Fps : 0; n.No.Add(cur.Name); n.Other = cur.Name; set(from, "back", "Back to " + from + ": with " + cur.Name + (slow ? " it dropped from " + Math.Round(n.Fps) + " to " + Math.Round(s.Fps) + " FPS." : " it stuttered more.")); return; }
+        if (s.Minutes >= 3 || s.Minutes >= 0.75 && !gpuLimit && s.Fps < n.Fps * 0.9) { if (noisy) { n.No.Add(cur.Name); set(from, "", "Back to " + from + ": other programs were busy, so " + cur.Name + " could not be judged. Another time."); return; }
+          n.TrialFps = slow ? s.Fps : 0; n.No.Add(cur.Name); n.Other = cur.Name; set(from, "back", "Back to " + from + ": with " + cur.Name + (worse && s.Fps >= n.Fps * 0.96 ? " the processor held the game back in " + Math.Round((n.Spare - free) * 100) + "% more of the time." : slow ? " it dropped from " + Math.Round(n.Fps) + " to " + Math.Round(s.Fps) + " FPS." : " it stuttered more.")); return; }
       } else if (n.Kind == "up" && cur.Cpu == 3) {                                                                               // Boost has to earn its heat: more CPU power, clearly more FPS, and not too hot
         bool hot = s.Hot >= 0.2, power = s.CpuW >= n.CpuW + 5, faster = s.Known || Math.Min(s.Fps, s.Top) >= n.Fps * 1.05;
         if (s.Minutes >= 3 && !hot && power && faster) { n.No.Add(from); keep("Keeping " + cur.Name + ": " + Math.Round(n.Fps) + " to " + Math.Round(s.Fps) + " FPS, and the processor stays below 95 \u00B0C."); return; }
         if (s.Minutes >= 3 || s.Minutes >= 0.75 && s.Hot >= 0.5) { n.No.Add(cur.Name); strike(cur.Name, hot); set(from, "", "Back to " + from + ": " + (hot ? cur.Name + " got the processor to 95 \u00B0C or more." : !power ? cur.Name + " didn't give the processor more power in this game." : cur.Name + " used more power for no real gain.")); return; }
+      } else if (n.Kind == "up" && n.Light > 0) {                                                                               // raised for the lighter scenes: only those tell
+        List<Reading> li = NotGpu(seen); if (li.Count < 40) li = seen.FindAll(delegate(Reading x) { return x.Fps >= n.Light * 1.03 || Spare(new List<Reading> { x }, double.MaxValue, true, 75) == 0; });      // so much faster that the card is the limit there now
+        double fps = Mean(li); if (li.Count >= 40 && held >= 3) {
+          if (fps >= n.Light * 1.03) { n.No.Add(from); strike(from, fps >= n.Light * 1.08); keep("Keeping " + cur.Name + ": its lighter scenes run faster (" + Math.Round(n.Light) + " to " + Math.Round(fps) + " FPS)."); return; }
+          n.No.Add(cur.Name); strike(cur.Name, false); set(from, "", "Back to " + from + ": " + cur.Name + " used more power for no real gain."); return; }
+        if (held > 8) { n.No.Add(cur.Name); set(from, "", "Back to " + from + ": no lighter scenes to judge " + cur.Name + " by."); } return;
       } else if (n.Kind == "up") {
         double fps = Math.Min(s.Fps, s.Top); bool sure = s.Known || fps >= n.Fps * 1.08 || was.Gpu < cur.Gpu && s.GpuW > (was.Gpu == 1 ? Watts("medium", 130) : Watts("low", 110)) + 6, more = sure || fps >= n.Fps * 1.03 || s.Stutter < n.Stutter - 0.03;
         if (s.Minutes >= 3 && more) { n.No.Add(from); strike(from, sure); keep("Keeping " + cur.Name + ": the game really uses the extra power (" + Math.Round(n.Fps) + " to " + Math.Round(s.Fps) + " FPS)."); return; }
@@ -194,24 +216,28 @@ static partial class GameMode {
     }
 
     Func<int, int, bool, Mode> find = delegate(int c, int g, bool higher) { Mode best = null; foreach (Mode m in modes) if (m.Gpu == g && (m.Cpu == c || higher && m.Cpu > c && m.Cpu < 3) && (best == null || m.Cpu < best.Cpu)) best = m; return best != null && !st.Locks.Contains(best.Name) && !n.No.Contains(best.Name) ? best : null; };
-    Mode to = null; string why = ""; Stats a = null;
+    Mode to = null; string why = ""; Stats a = null; double light = 0;
     // held back right now?
-    Stats two = Sum(last(2.6), screen), four = Sum(last(5), screen);
+    Stats two = Sum(last(2.6).FindAll(delegate(Reading r) { return !r.Busy; }), screen), four = Sum(last(5).FindAll(delegate(Reading r) { return !r.Busy; }), screen);
     if (two.Minutes >= 2 && !two.AtCap && !two.Over && cur.Gpu < 2 && two.Pinned >= 0.6) { to = find(cur.Cpu, 2, true); a = two; why = "the GPU was stuck at its power limit"; }
     else if (four.Minutes >= 4 && !four.Known && !four.Over && !(four.Intel && four.AtCap) && cur.Cpu < 2 && four.GpuUse < 80 && four.Pinned < 0.15 && four.Hot < 0.3) { to = find(cur.Cpu + 1, cur.Gpu, false); a = four; why = four.Intel ? "it runs on the Intel graphics, which share the processor's power" : "the GPU was only " + Math.Round(four.GpuUse) + "% busy, so the CPU was holding it back"; }
+    else if (cur.Cpu < 2 && cur.Gpu == 2 && Short(calm, screen, out a)) { to = find(cur.Cpu + 1, cur.Gpu, false); why = "in its lighter scenes the processor was holding it back"; light = Mean(NotGpu(Played(calm, 10.2))); }
     else if (four.Minutes >= 4 && !four.AtCap && !four.Over && !four.Intel && cur.Cpu == 2 && four.Held >= 0.6 && four.GpuUse < 85 && four.Pinned < 0.15 && four.Hot < 0.2) {      // already on high, and the processor itself says its power limit holds it
       foreach (Mode m in modes) if (m.Cpu == 3 && m.Gpu >= cur.Gpu && (to == null || m.Gpu < to.Gpu) && !st.Locks.Contains(m.Name) && !n.No.Contains(m.Name)) to = m; a = four; why = "the processor was held back by its power limit and the GPU was only " + Math.Round(four.GpuUse) + "% busy"; }
     else if (four.Minutes >= 4 && cur.Cpu == 3 && four.Hot >= 0.3) {                                                            // a hotter area, a warmer room
       Mode cool = null; foreach (Mode m in modes) if (m.Cpu == 2 && (cool == null || Math.Abs(m.Gpu - cur.Gpu) < Math.Abs(cool.Gpu - cur.Gpu))) cool = m;
       if (cool != null) { if (!st.Locks.Contains(cur.Name)) st.Locks.Add(cur.Name); set(cool.Name, "", "Back to " + cool.Name + ": " + cur.Name + " got the processor to 95 \u00B0C or more."); return; } }
-    if (to != null) { n.Other = cur.Name; n.Fps = a.Fps; n.Stutter = a.Stutter; n.CpuW = a.CpuW; Note("  " + a); set(to.Name, "up", "Trying " + to.Name + " instead of " + cur.Name + ": " + why + "."); return; }
-    // room to spare for 10 minutes straight, in every minute of it?
-    List<Reading> ten = Played(last(30), 10.2); Stats t = Sum(ten, screen); if (t.Minutes < 10) return;
+    if (to != null) { n.Other = cur.Name; n.Fps = a.Fps; n.Stutter = a.Stutter; n.CpuW = a.CpuW; n.Light = light; Note("  " + a); set(to.Name, "up", "Trying " + to.Name + " instead of " + cur.Name + ": " + why + "."); return; }
+    // room to spare for 10 minutes straight, in every minute of it? 5 minutes are enough when the processor keeps reaching 95 \u00B0C
+    Stats t = null; double sp = 0, capWas = 0; foreach (double need in new double[] { 5, 10 }) {
+    List<Reading> ten = Played(last(30), need + 0.2); t = Sum(ten, screen); if (t.Minutes < need) return; bool hot5 = t.Hot >= 0.1; if (need == 5 && !hot5) continue;
+    double top = CapFrom(ten, screen); bool either = Spare(ten, top, cur.Gpu == 2, 75) >= 0.85;
     double topW = 0, topCpu = 0; bool capped = t.AtCap, gpuBound = cur.Gpu == 2 && t.Pinned >= 0.6; int part = Math.Max(20, ten.Count / 10);
-    for (int i = 0; i + part <= ten.Count; i += part) { Stats m = Sum(ten.GetRange(i, part), screen); topW = Math.Max(topW, m.GpuW); topCpu = Math.Max(topCpu, m.CpuUse); if (m.Fps < t.Fps * 0.97) capped = false; }
-    if (cur.Gpu > 0 && topW <= Watts("low", 110) - 10) { to = find(cur.Cpu, 0, false); why = t.Intel ? "it runs on the Intel graphics, so the RTX isn't used" : "the GPU never needed more than " + Math.Round(topW) + " W"; }
-    if (to == null && cur.Cpu > 0 && t.CpuUse <= 50 && topCpu <= 58 && (capped || gpuBound)) { to = find(cur.Cpu - 1, cur.Gpu, false); why = "the CPU was only " + Math.Round(t.CpuUse) + "% busy for 10 minutes" + (capped ? " at a steady " + Math.Round(t.Fps) + " FPS" : " and the GPU was the limit"); }
-    if (to != null) { n.Other = cur.Name; n.Fps = t.Fps; n.Stutter = t.Stutter; Note("  " + t); set(to.Name, "down", "Trying " + to.Name + " instead of " + cur.Name + ": " + why + "."); return; }
+    for (int i = 0; i + part <= ten.Count; i += part) { Stats m = Sum(ten.GetRange(i, part), screen); topW = Math.Max(topW, m.GpuW); topCpu = Math.Max(topCpu, m.CpuUse); if (m.Fps < t.Fps * 0.97) capped = false; if (Spare(ten.GetRange(i, part), top, cur.Gpu == 2, 75) < 0.6) either = false; }
+    if (need == 10 && cur.Gpu > 0 && topW <= Watts("low", 110) - 10) { to = find(cur.Cpu, 0, false); why = t.Intel ? "it runs on the Intel graphics, so the RTX isn't used" : "the GPU never needed more than " + Math.Round(topW) + " W"; }
+    if (to == null && cur.Cpu > 0 && t.CpuUse <= 50 && topCpu <= 58 && (capped || gpuBound || either)) { to = find(cur.Cpu - 1, cur.Gpu, false); why = "the CPU was only " + Math.Round(t.CpuUse) + "% busy for " + need + " minutes" + (capped ? " at a steady " + Math.Round(t.Fps) + " FPS" : gpuBound ? " and the GPU was the limit" : ", and the game was either at its frame cap or held by the GPU") + (hot5 ? ", while the processor kept reaching 95 \u00B0C" : ""); }
+    if (to != null) { sp = Spare(ten, top, cur.Gpu == 2, 90); capWas = top < 100000 ? top : 0; break; } }
+    if (to != null) { n.Other = cur.Name; n.Fps = t.Fps; n.Stutter = t.Stutter; n.Spare = sp; n.Cap = capWas; Note("  " + t); set(to.Name, "down", "Trying " + to.Name + " instead of " + cur.Name + ": " + why + "."); return; }
     if (st.Final) return; double quiet = Sum(all, screen).Minutes;
     if (st.Quiet + quiet < FinalMinutes && st.Quiet + (now - n.Since).TotalMinutes >= FinalMinutes && (now.Minute % 5 == 0 || shot != null)) {      // "all" only reaches back about 15 minutes: now and then, count the whole session
       DateTime n2; string s2; List<Reading> whole = Read(csv, game, cur, long.MaxValue / 2, out n2, out s2); whole.RemoveAll(delegate(Reading r) { return r.T < settled; }); if (s2 == screen) quiet = Sum(whole, screen).Minutes; }
@@ -236,6 +262,7 @@ static partial class GameMode {
     if (to == null) return; Mode c2; string l2; LevelModes(game, out c2, out l2); if (!Same(l2, cur.Name)) return;                  // picked by hand this very moment
     string said = "On battery: " + to.Name + " instead of " + cur.Name + ": " + why + "."; Save(game, to.Name, false); n.Expect = to.Name; n.Since = now; n.No.Add("!battery"); st.LastSet = to.Name; st.Said = said; st.Quiet = 0; st.Final = false; WriteLearned(st); WriteNow(n); Note("  " + a); Note("tuning: " + game + ": " + said);
   }
+  const double OtherSome = 20;                                                                                                    // up to this much is fine for a LOWER mode: if the game holds up with it, it holds up without it
   const double OtherBusy = 10;                                                                                                    // % of the whole processor, or of the RTX, used by everything but the game
   // ---- another program squeezes the game: extra power for now (squeezed.txt; Watcher.ps1 sets the levels) ----
   class Lifted { public string Game = "", Who = ""; public int Cpu, Gpu; public DateTime Since; }

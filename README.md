@@ -15,12 +15,15 @@ Synapse has one Custom setting for everything. BladeTune keeps a list with a mod
 ## What it does
 
 - **A mode per game.** A new game brings up a small popup to pick one. Ctrl+Alt+Shift+P opens the same menu during a game.
-- **Autotune.** After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. It doesn't add power for frames your screen can't show, and each screen has its own memory, so a TV and the laptop can end up on different modes. After about 45 minutes without a reason to change, the mode counts as settled, but autotune keeps watching. Time when other programs keep the processor or the NVIDIA chip busy doesn't count either. Games that run on the Intel graphics are judged by FPS and the processor only.
+- **Autotune.** After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. It doesn't add power for frames your screen can't show, and each screen has its own memory, so a TV and the laptop can end up on different modes. It aims for FPS first, then for the lowest mode that keeps it, and looks for that sooner when the processor runs at 95 °C or more. After about 45 minutes without a reason to change, the mode counts as settled, but autotune keeps watching. Time when other programs keep the processor or the NVIDIA chip busy doesn't count either. Games that run on the Intel graphics are judged by FPS and the processor only.
 - **Boost.** When a game on Full is held back by the processor's power limit, autotune tries CPU boost. It stays only if FPS goes up by at least 5% and the processor stays under 95 °C. To rule it out, delete the `Boost` line in `app\game-profiles.txt`.
 - **Room for other programs.** If something else is busy (a compile, an image model) and the game loses FPS over it, the game gets a higher CPU or GPU level until that's done, when more power can help. It's never saved as the game's mode, the other program isn't slowed down, and it's off on battery.
 - **Extra power for heavy work.** With no game running and the laptop on Balanced, a program that keeps the CPU or the GPU at its power limit for about 25 seconds (a compile, a render, an AI job) gets that part raised to High, with normal fans. It goes back after 2 quiet minutes. Plugged in only, and a mode you picked yourself is left alone.
 - **Benchmarks.** Cinebench, 3DMark and other common ones run in one fixed mode, so scores can be compared: Boost for CPU benchmarks, Full for the rest. Pick another mode while one is open to use that instead. One switch in Settings turns this and the extra power for work off.
 - **Battery.** Unplugged, the laptop goes to Silent. Games still ask for their own mode and get what the battery can give.
+- **Quiet mode.** Keeps everything on Silent with max fans off, games too: for an hour, until the next morning, until you power on again, or until you change it. Only the last one survives a PC restart.
+- **Movies.** Silent for as long as VLC has a video open, with no game running and plugged in. To turn it off, make an empty file named `movie-off` in the `app` folder.
+- **A clean start.** After a PC restart the laptop starts on Balanced, or on Silent on battery, and not on the mode Synapse saved. A game that is already running gets its own mode.
 - **An app** with live readings, the game list, what autotune did and why, battery settings, and a history to compare sessions.
 - **Claude lookups (optional, off by default).** With [Claude Code](https://claude.com/claude-code) installed and signed in, it can look up how a game runs and suggest a mode. It uses your own plan. See Privacy for what it sends.
 
@@ -71,7 +74,15 @@ Needs Windows 11, an NVIDIA GPU and .NET Framework 4 (part of Windows).
 
 **Updating:** close your games, copy the new files over the old ones (your settings and recordings stay), and run `Install.ps1` again. It tells you if the sensor setup has to run again too. Game lists from before Boost don't have that mode: add `Boost = CPU boost, GPU high, fans max` under `[modes]` in `app\game-profiles.txt` if you want it.
 
-Synapse can stay installed. Changes you make there during a game are left alone until the game closes.
+Synapse can stay installed. It sets a mode of its own when it closes, starts or opens its window, and BladeTune puts yours back. After a Synapse restart that takes about 20 to 30 seconds. A mode you pick in Synapse during a game is left alone until the game closes, but wait about a minute after Synapse starts before you pick one there.
+
+**Optional: the laptop screen at 60 Hz in quiet mode.** This needs a small extra program that Windows can't build by itself. With the Visual C++ Build Tools installed, run this in their command prompt, in the BladeTune folder:
+
+```
+cl /EHsc /O2 /MT /std:c++20 src\panelhz.cpp /Fe:app\panelhz.exe user32.lib
+```
+
+An empty file named `quiet-60hz-off` in the `app` folder turns it off again.
 
 ## Settings
 

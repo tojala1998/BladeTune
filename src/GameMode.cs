@@ -37,14 +37,15 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
   static void Log(Exception e) { try { File.AppendAllText(Path.Combine(Dir, "BladeTune.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss  ") + e + "\r\n"); } catch { } }
 
   [STAThread] static int Main(string[] a) {
-    string game = null, mode = "Balanced", learn = null, live = null; bool menu = false, openNow = false, again = false; uint key = 0;
+    string game = null, mode = "Balanced", learn = null, live = null, quiet = null, rate = null; bool menu = false, openNow = false, again = false; uint key = 0;
     for (int i = 0; i < a.Length; i++) {
       if (a[i] == "-ask" && i + 2 < a.Length) { game = a[++i]; mode = a[++i]; }
       else if (a[i] == "-learn" && i + 2 < a.Length) { learn = a[++i]; game = a[++i]; } else if (a[i] == "-live" && i + 2 < a.Length) { live = a[++i]; game = a[++i]; }
       else if (a[i] == "-key") key = uint.Parse(a[++i]); else if (a[i] == "-shot") shot = a[++i]; else if (a[i] == "-click") click = a[++i]; else if (a[i] == "-desk") deskFile = a[++i]; else if (a[i] == "-later") later = double.Parse(a[++i]);
-      else if (a[i] == "-open") openNow = true; else if (a[i] == "-welcome") openNow = again = true; else if (a[i] == "-page") page = a[++i]; else if (a[i] == "-menu") menu = true; else if (a[i] == "-perf") perfDir = a[++i];                                  // tests
-      else if (a[i] == "-steam") steamDir = a[++i]; else if (a[i] == "-claude") claudeExe = a[++i];
+      else if (a[i] == "-quiet") quiet = i + 1 < a.Length && !a[i + 1].StartsWith("-") ? a[++i] : ""; else if (a[i] == "-open") openNow = true; else if (a[i] == "-welcome") openNow = again = true; else if (a[i] == "-page") page = a[++i]; else if (a[i] == "-menu") menu = true; else if (a[i] == "-perf") perfDir = a[++i];                                  // tests
+      else if (a[i] == "-rate" && i + 1 < a.Length) rate = a[++i]; else if (a[i] == "-steam") steamDir = a[++i]; else if (a[i] == "-claude") claudeExe = a[++i];
     }
+    if (rate != null) return RateMain(rate); if (quiet != null) return QuietMain(quiet);
     if (live != null) { using (Mutex one = new Mutex(false, @"Local\BladeTuneTune")) { bool ok = false; try { ok = one.WaitOne(0); } catch (AbandonedMutexException) { ok = true; } if (!ok) return 0; try { Live(live, game); } catch (Exception e) { Log(e); } finally { one.ReleaseMutex(); } } return 0; }
     if (learn != null) { try { byte[] o = new UTF8Encoding(false).GetBytes(Learn(learn, game)); using (Stream s = Console.OpenStandardOutput()) s.Write(o, 0, o.Length); return 0; } catch (Exception e) { Log(e); return 1; } }
     if (key == 0) key = KeyLetter()[0]; if (again) File.Delete(Path.Combine(Dir, "welcomed")); if (openNow) { EventWaitHandle there; if (EventWaitHandle.TryOpenExisting(OpenSignal, out there)) { there.Set(); return 0; } }
@@ -120,6 +121,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
     else {
       head.Text = game; body.Text = (now == null ? "Not in your list yet." : "Now set to " + now + ".") + " Whatever you pick becomes the default for this game.";
       if (File.Exists(Path.Combine(Dir, "hold"))) body.Text += " Hold is on, so it is saved but not applied now.";
+      else if (QuietText() != null) body.Text += " Quiet mode is on, so it is saved and used once that is over.";
       else if (System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus != System.Windows.Forms.PowerLineStatus.Online) body.Text += File.Exists(Path.Combine(Dir, "battery-games-off")) ? " On battery it stays on Silent; your pick is used when you plug in." : " It works on battery too, as far as the battery allows.";
     }
     // the panel on the right: why Claude picked that mode, what to expect and the settings to use
