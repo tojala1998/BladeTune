@@ -47,17 +47,25 @@ static partial class GameMode {
   static string Whole(double d) { return double.IsNaN(d) ? "\u2013" : Math.Round(d).ToString(CultureInfo.InvariantCulture); }
   static string Gb(double used, double all) { return double.IsNaN(used) ? "\u2013" : used.ToString("0.0", CultureInfo.InvariantCulture) + (double.IsNaN(all) ? "" : " / " + Math.Round(all).ToString(CultureInfo.InvariantCulture)); }
   const string Hot = "#FF8A5C";
+  // moves a text so the middle of its capitals and digits is the middle of the strip: the two fonts sit at different heights in their lines. Windows
+  // puts the foot of a text on a whole pixel, so the whole pixel is picked here, for this screen's scaling.
+  static void Middle(TextBlock t, FrameworkElement card) {
+    PresentationSource on = PresentationSource.FromVisual(card); double k = on == null ? 1 : on.CompositionTarget.TransformToDevice.M22; t.RenderTransform = Transform.Identity;
+    FormattedText f = new FormattedText("H0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(t.FontFamily, t.FontStyle, t.FontWeight, t.FontStretch), t.FontSize, Brushes.White); double tall = Math.Round((f.Baseline - f.BuildGeometry(new Point(0, 0)).Bounds.Top) * k);
+    double foot = t.TranslatePoint(new Point(0, f.Baseline), card).Y * k, want = Math.Round((card.ActualHeight * k + tall) / 2 - 0.01); t.RenderTransform = new TranslateTransform(0, (want - foot) / k);
+  }
   // the strip and what fills it in
   static Window StripWindow(out Action<Seen> show) {
     StackPanel row = new StackPanel { Orientation = Orientation.Horizontal };
     Func<string, double[], TextBlock[]> part = delegate(string name, double[] widths) {      // fixed widths, so nothing jumps when a number changes
-      if (row.Children.Count > 0) row.Children.Add(new Border { Width = 1, Height = 13, Background = B("#38423E"), Margin = new Thickness(10, 1, 10, 0), VerticalAlignment = VerticalAlignment.Center });
-      TextBlock n = T(name, 11.5, Text2, true); n.VerticalAlignment = VerticalAlignment.Center; n.Margin = new Thickness(0, 1, 0, 0); row.Children.Add(n); TextBlock[] all = new TextBlock[widths.Length];
+      if (row.Children.Count > 0) row.Children.Add(new Border { Width = 1, Height = 13, Background = B("#38423E"), Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
+      TextBlock n = T(name, 12.5, Text2, true); n.VerticalAlignment = VerticalAlignment.Center; n.FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"); row.Children.Add(n); TextBlock[] all = new TextBlock[widths.Length];
       for (int i = 0; i < widths.Length; i++) { all[i] = Digits("\u2013", 14.5); all[i].TextWrapping = TextWrapping.NoWrap; all[i].MinWidth = widths[i]; all[i].TextAlignment = TextAlignment.Right; all[i].VerticalAlignment = VerticalAlignment.Center; all[i].Margin = new Thickness(6, 0, 0, 0); row.Children.Add(all[i]); } return all; };
     TextBlock[] fps = part("FPS", new double[] { 26 }), cpu = part("CPU", new double[] { 37, 34 }), gpu = part("GPU", new double[] { 37, 34 }), vram = part("VRAM", new double[] { 62 }), ram = part("RAM", new double[] { 84 }); fps[0].Foreground = B(Green);
-    Border card = new Border { Child = row, Background = B("#D90B0E0D"), CornerRadius = new CornerRadius(6), Padding = new Thickness(11, 5, 11, 6) };
+    Border card = new Border { Child = row, Background = B("#D90B0E0D"), CornerRadius = new CornerRadius(6), Padding = new Thickness(11, 6, 11, 6) };
     Window w = new Window { Title = "BladeTune overlay", Content = card, SizeToContent = SizeToContent.WidthAndHeight, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, Topmost = true, ShowInTaskbar = false, ShowActivated = false, Focusable = false, IsHitTestVisible = false, ResizeMode = ResizeMode.NoResize, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), UseLayoutRounding = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = -9000, Top = -9000 };
     w.SourceInitialized += delegate { IntPtr h = new WindowInteropHelper(w).Handle; SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x80 | 0x08000000); };      // clicks go through, not in Alt+Tab, never gets the focus
+    w.Loaded += delegate { foreach (UIElement e in row.Children) if (e is TextBlock) Middle((TextBlock)e, card); };
     Action<TextBlock, string, bool> set = delegate(TextBlock t, string text, bool hot) { if (t.Text != text) t.Text = text; Brush b = B(hot ? Hot : Text1); if (t.Foreground.ToString() != b.ToString()) t.Foreground = b; };
     show = delegate(Seen s) {
       if (fps[0].Text != Whole(s.Fps)) fps[0].Text = Whole(s.Fps);
