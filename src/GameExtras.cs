@@ -2,7 +2,7 @@
 // Everything shown here comes from the recorder's files in the recordings folder.
 using System; using System.Collections.Generic; using System.Globalization; using System.IO; using System.Text; using System.Threading; using System.Windows; using System.Windows.Controls; using System.Windows.Media; using System.Windows.Threading;
 static partial class GameMode {
-  static string perfDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "recordings");
+  static string perfDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "recordings"); static readonly string perfReal = perfDir;
 
   // the newest reading of the running session, or null (nothing recorded in the last 10 seconds)
   static Dictionary<string, string> Latest() {

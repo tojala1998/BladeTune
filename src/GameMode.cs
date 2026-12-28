@@ -65,9 +65,9 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       int tries2 = 0; DispatcherTimer retry2 = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; retry2.Tick += delegate { if (RegisterHotKey(src.Handle, 2, 0x4000 | 1, 'B')) { stripKey = true; retry2.Stop(); } else if (++tries2 > 60) retry2.Stop(); }; stripKey = RegisterHotKey(src.Handle, 2, 0x4000 | 1, 'B'); if (!stripKey) retry2.Start();   // Alt+B: the overlay
       src.AddHook(delegate(IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) { if (m == 0x0312) { done = true; try { if (wp.ToInt32() == 2) ToggleStrip(); else Toggle(); } catch (Exception e) { Log(e); } } return IntPtr.Zero; });
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
-      if (Has("overlay-on")) try { ShowStrip(true); } catch (Exception e) { Log(e); }
+      try { ShowStrip(Has("overlay-on")); } catch (Exception e) { Log(e); }
       StartLookups();
-      Dispatcher.Run(); return 0;
+      Dispatcher.Run(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
     }
   }
 

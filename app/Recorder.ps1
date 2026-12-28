@@ -357,6 +357,10 @@ function Read-Pm([string]$exe) {
   return $res
 }
 
+# The overlay keeps HWiNFO running between games. A HWiNFO that was only just closed often does not start again for a minute, so one
+# that works is taken over at the start and handed back at the end. The file "overlay-sensors" says it runs for the overlay; its time is when it started.
+$overlayOn = Join-Path $here 'overlay-on'; $overlayHas = Join-Path $here 'overlay-sensors'
+function Test-HwAlive([datetime]$since) { ((Get-Date) - $since).TotalHours -lt 6 -and [BladeTuneRec.HwInfo]::ReadAll().Count -gt 0 }      # the free HWiNFO shares its readings for 12 hours
 function Invoke-Sensors([string]$what) {   # Start / Stop the admin tasks (silently does nothing if not set up)
   & schtasks.exe /Run /TN "\BladeTune\$what Sensors" *> $null
 }
@@ -438,14 +442,16 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
   $script:gameOnly = [bool]$exe; $script:gameDir = if ($path -match '^[A-Za-z]:\\.+\\') { $Matches[0] } else { '' }; $script:gameKey = if ($exe) { Get-GameKeyNow } else { '' }; $script:idSeen = @{}
   $keys = @{}; $screen = ''; $fpsRows = 0; $busyRows = 0; $warned = $false; $modeDue = 0; $chipDone = $false
   $listTime = (Get-Item -LiteralPath $listFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; $liftTime = $null
-  Invoke-Sensors 'Start'; Reset-Pm -Full; $script:hwMap = $null
+  $since = try { (Get-Item -LiteralPath $overlayHas -ErrorAction Stop).LastWriteTime } catch { [datetime]::MinValue }
+  & schtasks.exe /Query /TN '\BladeTune\Restart PresentMon' *> $null; $pmTask = ($LASTEXITCODE -eq 0)
+  if ($pmTask -and (Test-HwAlive $since)) { $hwSince = $since; & schtasks.exe /Run /TN '\BladeTune\Restart PresentMon' *> $null } else { $hwSince = Get-Date; Invoke-Sensors 'Start' }
+  Reset-Pm -Full; $script:hwMap = $null
   $safe  = (("{0:yyyy-MM-dd HHmm} {1}" -f $start, $game) + $(if ($label) { " ($label)" } else { '' })) -replace '[\\/:*?"<>|]', '_'
   $file  = Join-Path $sessDir "$safe.csv"
   $w = New-Object IO.StreamWriter($file, $false, (New-Object Text.UTF8Encoding($false)))
   $w.WriteLine($header); $w.Flush()
   $mode = Get-RazerMode; $whea = 0; $n = 0; $hwRetry = 0
   $pmLastLen = -2; $pmStale = 0; $pmRestarts = 0
-  & schtasks.exe /Query /TN '\BladeTune\Restart PresentMon' *> $null; $pmTask = ($LASTEXITCODE -eq 0)
   $acc = @{}   # running sums / maxima / counts for the summary
   foreach ($k in 'util','mhz','maxmhz','pkg','gpuT','gpuClk','gpuW','cpuT','coreT','vid','hot') { $acc["s$k"] = 0.0; $acc["m$k"] = 0.0; $acc["n$k"] = 0 }
   $acc.cpuLimited = 0; $acc.cpuThrottle = 0; $acc.gpuPower = 0; $acc.gpuThermal = 0; $acc.mBoard = 0.0
@@ -498,7 +504,7 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
         Add-Content (Join-Path $root 'recorder-errors.log') ("{0:u} NO FPS recorded in '{1}'" -f (Get-Date), $game)
         Show-Toast 'BladeTune: no FPS recorded' "Temperatures and power are being recorded for $game, but its FPS is not." }
       # HWiNFO didn't come up (e.g. the game restarted itself and stop/start overlapped): start it again, up to 3 times
-      if ($n -ge 25 -and $n % 30 -eq 25 -and $hwRetry -lt 3 -and $hw.Count -eq 0 -and -not (Get-Process HWiNFO64 -ErrorAction SilentlyContinue)) { $hwRetry++; Invoke-Sensors 'Start' }
+      if ($n -ge 25 -and $n % 30 -eq 25 -and $hwRetry -lt 3 -and $hw.Count -eq 0 -and -not (Get-Process HWiNFO64 -ErrorAction SilentlyContinue)) { $hwRetry++; $hwSince = Get-Date; Invoke-Sensors 'Start' }
       $lt = (Get-Item -LiteralPath $listFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
       if ($lt -ne $listTime) { $listTime = $lt; $modeDue = $n + 5 }                 # a mode was picked: read the new one shortly after
       $lt = (Get-Item -LiteralPath $liftFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; if ($lt -ne $liftTime) { $liftTime = $lt; $modeDue = $n + 5 }
@@ -528,7 +534,9 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
     }
   } finally {
     $w.Close()
-    Invoke-Sensors 'Stop'
+    if ($pmTask -and (Test-Path $overlayOn) -and (Get-Process BladeTune -ErrorAction SilentlyContinue) -and (Test-HwAlive $hwSince)) {
+      & schtasks.exe /Run /TN '\BladeTune\Restart PresentMon' *> $null; try { Set-Content $overlayHas ''; (Get-Item -LiteralPath $overlayHas).LastWriteTime = $hwSince } catch { }
+    } else { Invoke-Sensors 'Stop'; Remove-Item $overlayHas -ErrorAction SilentlyContinue }
     [BladeTuneRec.HwInfo]::Close()
   }
   $whea = Get-WheaCount $start
