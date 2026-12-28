@@ -39,3 +39,4 @@ app/movie-off
 *.obj
 app/overlay-on
 app/overlay-corner.txt
+app/popup-off

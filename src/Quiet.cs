@@ -1,10 +1,12 @@
 // Quiet.cs  -  part of BladeTune.exe: quiet mode. The laptop stays on Silent, also in games, until a time you pick.
 //   BladeTune.exe -quiet          opens the small window to turn it on or off
 //   BladeTune.exe -quiet power    turns it on right away: hour, morning, power, manual; or off
-//   BladeTune.exe -rate "60 Hz"  shows a small message at the bottom right for a few seconds, like Synapse does. It takes no clicks and no focus.
+//   BladeTune.exe -said "Skyrim" "GPU heavy" "CPU medium, GPU high, max fans"   shows a small message at the bottom right for a few seconds, like
+//                                 Synapse does. It takes no clicks and no focus, replaces an older one, and waits while Alt is held (Alt+Tab).
+//   BladeTune.exe -rate "60 Hz"  the same, for the screen rate
 // It only writes quiet.txt: "kind <tab> until <tab> since". Kinds: time (over at "until"), power (over once the PC was turned off or
 // restarted after "since"), manual (over when you turn it off or pick another mode). Watcher.ps1 reads that file, does the work and deletes it when it is over.
-using System; using System.Diagnostics; using System.Globalization; using System.IO; using System.Windows; using System.Windows.Controls; using System.Windows.Interop; using System.Windows.Markup; using System.Windows.Media;
+using System; using System.Diagnostics; using System.Globalization; using System.IO; using System.Threading; using System.Windows; using System.Windows.Controls; using System.Windows.Interop; using System.Windows.Markup; using System.Windows.Media; using WF = System.Windows.Forms;
 
 static partial class GameMode {
   const string Iso = "yyyy-MM-ddTHH:mm:ss";
@@ -42,17 +44,29 @@ static partial class GameMode {
   }
   static Window quietOpen;
   static void ShowQuiet() { if (quietOpen != null) { quietOpen.Activate(); return; } Window w = QuietWindow(delegate { if (main != null) Go(page); }); quietOpen = w; w.Closed += delegate { quietOpen = null; }; w.Show(); w.Activate(); }
-  static Window RateWindow(string text) {
-    TextBlock head = T("Screen Refresh Rate", 13, Text2), big = T(text, 26, Text1, true), foot = T("BladeTune", 11, Green, true); StackPanel s = Stack(2, head, big, foot);
-    Border card = new Border { Child = s, Background = B("#F20E1110"), BorderBrush = B(Green), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(20, 14, 20, 14), Width = 230 };
-    Window w = new Window { Title = "BladeTune screen rate", Content = card, SizeToContent = SizeToContent.WidthAndHeight, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, Topmost = true, ShowInTaskbar = false, ShowActivated = false, Focusable = false, IsHitTestVisible = false, ResizeMode = ResizeMode.NoResize, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), UseLayoutRounding = true, WindowStartupLocation = WindowStartupLocation.Manual };
+  static Window SaidWindow(string first, string text, string more) {
+    TextBlock head = T(first, 13, Text2), big = T(text, 26, Text1, true), foot = T("BladeTune", 11, Green, true); StackPanel s = Stack(2, head, big); if (more != "") Put(s, 2, T(more, 13, Text2)); Put(s, more != "" ? 6 : 2, foot);
+    head.TextWrapping = TextWrapping.NoWrap; head.TextTrimming = TextTrimming.CharacterEllipsis;
+    Border card = new Border { Child = s, Background = B("#F20E1110"), BorderBrush = B(Green), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(20, 14, 20, 14), MinWidth = 230, MaxWidth = 340 };
+    Window w = new Window { Title = SaidTitle, Content = card, SizeToContent = SizeToContent.WidthAndHeight, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, Topmost = true, ShowInTaskbar = false, ShowActivated = false, Focusable = false, IsHitTestVisible = false, ResizeMode = ResizeMode.NoResize, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), UseLayoutRounding = true, WindowStartupLocation = WindowStartupLocation.Manual };
     w.SourceInitialized += delegate { IntPtr h = new WindowInteropHelper(w).Handle; SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x80 | 0x08000000); };   // clicks go through it, not in Alt+Tab, never gets the focus
-    Action place = delegate { Rect a = SystemParameters.WorkArea; w.Left = a.Right - w.ActualWidth - 16; w.Top = a.Bottom - w.ActualHeight - 16; };
+    Action place = delegate { Rect a = SaidArea(w); w.Left = a.Right - w.ActualWidth - 16; w.Top = a.Bottom - w.ActualHeight - 16; };
     w.Loaded += delegate { place(); }; w.SizeChanged += delegate { place(); }; return w;
   }
-  static int RateMain(string text) {
+  const string SaidTitle = "BladeTune message";
+  [System.Runtime.InteropServices.DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  static IntPtr saidFront;
+  static Rect SaidArea(Window w) {      // the free part of the screen you are looking at: the one of the window in front when the message came
+    PresentationSource on = PresentationSource.FromVisual(w); if (saidFront == IntPtr.Zero || on == null) return SystemParameters.WorkArea;
+    System.Drawing.Rectangle a = WF.Screen.FromHandle(saidFront).WorkingArea; double k = on.CompositionTarget.TransformToDevice.M11; return new Rect(a.X / k, a.Y / k, a.Width / k, a.Height / k);
+  }
+  static int SaidMain(string first, string text, string more) {
     try {
-      Window w = RateWindow(text);
+      if (shot == null) {
+        for (int i = 0; i < 100 && (GetAsyncKeyState(0x12) & 0x8000) != 0; i++) Thread.Sleep(100);      // a window that appears during Alt+Tab can upset it
+        IntPtr old = FindWindow(null, SaidTitle); if (old != IntPtr.Zero) PostMessage(old, 0x10, IntPtr.Zero, IntPtr.Zero); saidFront = GetForegroundWindow();
+      }
+      Window w = SaidWindow(first, text, more);
       if (shot != null) { w.Loaded += delegate { w.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { System.Windows.Media.Imaging.RenderTargetBitmap r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(w.ActualWidth * 2), (int)(w.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32); r.Render((Visual)w.Content); System.Windows.Media.Imaging.PngBitmapEncoder p = new System.Windows.Media.Imaging.PngBitmapEncoder(); p.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); using (FileStream f = File.Create(shot)) p.Save(f); w.Close(); })); }; w.Opacity = 0; w.ShowDialog(); return 0; }
       System.Windows.Threading.DispatcherTimer end = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
       end.Tick += delegate { end.Stop(); System.Windows.Media.Animation.DoubleAnimation a = new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(300)); a.Completed += delegate { w.Close(); }; w.BeginAnimation(UIElement.OpacityProperty, a); };

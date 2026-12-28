@@ -841,10 +841,7 @@ function Step-Quiet {   # every scan, before everything else
 # ---- quiet mode: the laptop screen at 60 Hz ----
 $PanelSeconds = 30         # seconds between tries while the laptop screen is off, and between looks whether it still is on
 $PanelSettle = 8           # seconds after plugging in or out: Synapse switches the screen then too (60 Hz on battery, the old rate when plugged in), so look after it is done
-function Show-Rate([string]$text) {   # the small "60 Hz" message at the bottom right, like Synapse's own
-  if ((Test-Path (Join-Path $here 'toasts-off')) -or -not (Test-Path -LiteralPath $askApp)) { return }
-  try { Start-Process -FilePath $askApp -ArgumentList '-rate', "`"$text`"" } catch { Write-Log ("  (rate message failed: " + $_.Exception.Message + ')') }
-}
+function Show-Rate([string]$text) { $script:rateText = $text }      # shown at the end of the scan, by Step-Popup
 function Step-Panel([bool]$game, [bool]$ac) {   # every scan, once it is known whether a game runs
   if ($null -ne $script:panelAC -and $ac -ne $script:panelAC) { $script:panelNow = $null; $script:panelFix = $true; $script:panelNext = (Get-Date).AddSeconds($PanelSettle) }
   $script:panelAC = $ac
@@ -863,6 +860,43 @@ function Step-Panel([bool]$game, [bool]$ac) {   # every scan, once it is known w
   if ($code -eq 0) { if ($out -match '-> (\d+ Hz)') { Show-Rate $Matches[1] }; $script:panelNow = $want; $script:panelFix = $false; $script:panelTries = 0; $script:panelLook = (Get-Date).AddSeconds($PanelSeconds); Write-Log $(if ($want) { "quiet mode: laptop screen at 60 Hz ($out)" } else { "laptop screen: normal rate again ($out)" }); return }
   $script:panelNext = (Get-Date).AddSeconds($PanelSeconds)
   if ($code -ne 3) { $script:panelTries++; if ($script:panelTries -ge 5) { $script:panelNext = (Get-Date).AddMinutes(10) }; if ($script:panelTries -le 5) { Write-Log "PROBLEM with the screen rate, trying again: $out" } }
+}
+
+# ---- a small popup whenever the mode changes ----
+# It follows the mode that counts (see Read-Synapse), so putting back what Synapse changed shows nothing. A mode picked in Synapse shows nothing
+# either: Synapse has its own message. An empty file named "popup-off" or "toasts-off" = no popups.
+function Show-Popup([string]$first, [string]$big, [string]$more) {
+  if ((Test-Path (Join-Path $here 'popup-off')) -or (Test-Path (Join-Path $here 'toasts-off')) -or -not (Test-Path -LiteralPath $askApp)) { return }
+  try { Start-Process -FilePath $askApp -ArgumentList ('-said "{0}" "{1}" "{2}"' -f ($first -replace '"'), ($big -replace '"'), ($more -replace '"')) } catch { Write-Log ("  (popup failed: " + $_.Exception.Message + ')') }
+}
+function Get-PopupText([string]$levels) {      # the mode's name, and what it does
+  $v = $levels -split '/'; if ($v[0] -ne 'Custom') { return @($v[0], '') }
+  $c = "$($v[1])".ToLower(); $g = "$($v[2])".ToLower(); $f = if ($v[3] -eq 'Enable') { 'max' } else { 'auto' }; $text = "CPU $c, GPU $g$(if ($f -eq 'max') { ', max fans' })"
+  if ($script:workOn -or ($script:active -and $script:usedLift)) { return @('Extra power', $text) }
+  $p = if ($script:active) { Get-GameProfile $script:active } else { $null }
+  if ($p -and $p.Kind -eq 'custom' -and (($p.Cpu -eq $c -and $p.Gpu -eq $g -and $p.Fans -eq $f) -or -not (Test-OnAC))) { return @($p.Mode, $text) }
+  $modes = (Get-ProfileList).Modes
+  foreach ($name in $modes.Keys) { $m = $modes[$name]; if ($m.Kind -eq 'custom' -and $m.Cpu -eq $c -and $m.Gpu -eq $g -and $m.Fans -eq $f) { return @($name, $text) } }
+  return @('Custom', $text)
+}
+function Step-Popup([bool]$ac) {      # at the end of every scan
+  $rate = $script:rateText; $script:rateText = ''; $is = $script:synWas; $say = $false
+  if ($is -and -not $script:synBusy -and -not (Test-SynapseStale)) {
+    $label = if ($is -like 'Custom/*') { $is } else { ($is -split '/')[0] }
+    $game = ''; if ($script:active) { $p = Get-GameProfile $script:active; $game = if ($p) { $p.Name } else { Get-GameKey $script:active } }
+    $was = $script:popWas; $now = @{ Label = $label; Game = $game; Quiet = $script:quietOn; Movie = [bool]$script:movieWas; Work = [bool]$script:workOn; AC = $ac }
+    $mine = $script:sets -ne $script:popSets -or ((Test-Path $pickFile) -and (Get-Item $pickFile).LastWriteTime -gt $script:popAt)
+    $script:popWas = $now; $script:popSets = $script:sets; $script:popAt = Get-Date
+    $say = if ($was) { $mine -and $label -ne $was.Label } else { $script:newSignIn -or $script:sets -gt 0 }      # the first look: only news after a new sign-in, or when a mode was just set
+  }
+  if (-not $say) { if ($rate) { Show-Popup 'Screen Refresh Rate' $rate '' }; return }
+  if (-not $was) { $was = @{ Game = ''; Quiet = $false; Movie = $false; Work = $false; AC = -not $ac } }
+  $power = if ($ac) { 'Plugged in' } else { 'On battery' }
+  $first = if ($now.Quiet) { if ($was.Quiet) { 'Quiet mode' } else { 'Quiet mode is on' } } elseif ($game) { $game } elseif ($now.Movie) { 'Movie playing' } elseif ($now.Work) { 'Heavy work' } `
+    elseif ($was.Quiet) { 'Quiet mode is over' } elseif ($was.AC -ne $ac) { $power } elseif ($was.Game) { "$($was.Game) closed" } elseif ($was.Movie) { 'Movie is over' } elseif ($was.Work) { 'Heavy work is over' } else { 'Mode changed' }
+  $big, $more = Get-PopupText $is
+  if ($rate) { $more = if ($more) { "$more, laptop screen at $rate" } else { "Laptop screen at $rate" } }
+  Show-Popup $first $big $more
 }
 
 # ---- the recorder: start it again if it is gone (it has no one else; see the Recorder rule at the top) ----
@@ -919,6 +953,7 @@ $movieWas = ''; $movieCount = 0   # the mode from before the movie (see Step-Mov
 $quietOn = $false; $quietWait = $false; $quietText = ''   # see Step-Quiet
 $panelNow = $null; $panelNext = [datetime]::MinValue; $panelLook = [datetime]::MinValue; $panelTries = 0; $panelAC = $null; $panelFix = $false   # see Step-Panel
 $held = $false; $heldAC = $null; $owed = $false   # hold is on; power source when it went on; a game closed meanwhile
+$rateText = ''; $popWas = $null; $popSets = 0; $popAt = Get-Date   # see Step-Popup
 $recNext = (Get-Date).AddSeconds(90); $recMiss = 0; $recTries = @(); $recGaveUp = $false   # see Step-Recorder; at sign-in the recorder is still starting
 
 while ($true) {
@@ -1011,6 +1046,7 @@ while ($true) {
     }
     elseif (-not $active -and $onAC -and -not $synBusy -and -not (Test-Path $hold) -and -not $quietOn) { Step-Movie; if (-not $movieWas) { Step-Work } }
     if ($synSets -ne $sets) { Read-Synapse }
+    try { Step-Popup $onAC } catch { Write-Log ('  (popup failed: ' + $_.Exception.Message + ')') }
     Step-StartCheck $onAC
   } catch { Write-Log ("error: " + $_.Exception.Message) }
   Start-Sleep -Seconds $PollSeconds
