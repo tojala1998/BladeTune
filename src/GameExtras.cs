@@ -48,6 +48,7 @@ static partial class GameMode {
       Button tune = small("Tune again", "*tune"); Action show = delegate { Learned l = FindLearned(game); tune.Visibility = l != null && l.Final ? Visibility.Visible : Visibility.Collapsed; }; show();
       tune.Click += delegate { try { TuneAgain(game); show(); if (!Running(game)) notes(); } catch (Exception e) { Log(e); } };
     }
+    if (game != "" && !NeverTuned(game) && LevelNow(game) != "") { Button lk = small(IsLocked(game) ? "Unlock" : "Lock mode", "*lock"); lk.Click += delegate { try { SetLock(game, !IsLocked(game)); ((TextBlock)lk.Content).Text = IsLocked(game) ? "Unlock" : "Lock mode"; } catch (Exception e) { Log(e); } }; }
     Button past = small("Last sessions", "*sessions"); bool open = false;
     past.Click += delegate { try {
       if (open) { open = false; ((TextBlock)past.Content).Text = "Last sessions"; if (game == "") box.Visibility = Visibility.Collapsed; else notes(); return; }

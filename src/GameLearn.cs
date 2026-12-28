@@ -29,6 +29,7 @@
 //     per session: far too slow with the GPU flat out or the CPU holding it back = a higher mode; 10 minutes at a steady full FPS with most of
 //     even the battery's power unused = a lower one. No try is judged on battery; plugged-in play checks the result.
 //   - Changes are silent while playing.
+//   - A locked game (game-locked.txt, see Playtime.cs) keeps its mode, for tests or because you want it so.
 //   - Nothing happens while "hold", "quiet.txt" or "learn-off" exists next to this file, or when label.txt is not "stock" (tuning runs).
 // Memory: game-learned.txt (per game), game-live.txt (this session). Log: BladeTune.log.
 using System; using System.Collections.Generic; using System.Globalization; using System.IO; using System.Text; using System.Text.RegularExpressions; using System.Threading;
@@ -168,12 +169,12 @@ static partial class GameMode {
       o.Kind = ""; WriteNow(o); } catch (Exception e) { Log(e); }
   }
 
-  static bool Off(string game) { return File.Exists(Path.Combine(Dir, "hold")) || QuietText() != null || File.Exists(Path.Combine(Dir, "learn-off")) || game == "" || NeverTuned(game); }
+  static bool Off(string game) { return File.Exists(Path.Combine(Dir, "hold")) || QuietText() != null || File.Exists(Path.Combine(Dir, "learn-off")) || game == "" || NeverTuned(game) || IsLocked(game); }
   // a benchmark has to run in one fixed mode, or its scores can't be compared
   static bool NeverTuned(string game) { return Regex.IsMatch(game, "^Adobe apps$|3DMark|PCMark|benchmark|cinebench|geekbench|y-cruncher|superposition|furmark|kombustor|gravitymark|octanebench|^performancetest", RegexOptions.IgnoreCase) || BenchMode(game) != null; }
 
   static void Live(string csv, string game) {
-    try { CountPlay(csv, game); } catch (Exception e) { Log(e); }
+    Tally(csv, game);
     if (Off(game)) { DropLift(); return; } Mode cur; string listed; List<Mode> modes = LevelModes(game, out cur, out listed); if (cur == null) { DropLift(); return; }      // not on the list, or Balanced / Silent
     try { Squeeze(csv, game, cur); } catch (Exception e) { Log(e); }
     string key = Path.GetFileName(csv) + "|" + game; Now n = ReadNow(key); Learned st = FindLearned(game) ?? new Learned { Game = game };
@@ -327,7 +328,7 @@ static partial class GameMode {
 
   // the game closed
   static string Learn(string csv, string game) {
-    DropLift(); try { CountPlay(csv, game); } catch (Exception e) { Log(e); }
+    DropLift(); Tally(csv, game);
     if (Off(game)) return ""; Mode cur; string listed; LevelModes(game, out cur, out listed); if (cur == null) return "";
     Now n = ReadNow(Path.GetFileName(csv) + "|" + game); Learned st = FindLearned(game) ?? new Learned { Game = game }; DateTime now; string screen, ran = listed;
     List<Reading> rows = Read(csv, game, cur, long.MaxValue / 2, out now, out screen); Stats s = Sum(rows, screen);

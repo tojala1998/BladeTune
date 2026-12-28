@@ -14,7 +14,7 @@ static partial class GameMode {
   static Action<string> failed = delegate(string e) { MessageBox.Show(main, "That didn't work: " + e, Title); };
   static Window main; static string page = "Now"; static Action tick; static ContentControl body; static StackPanel nav; static WF.NotifyIcon tray; static ResourceDictionary look;
   static string startupDir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-  static readonly string[] Pages = { "Now", "Games", "Autotune", "Battery", "History", "Overlay", "Settings" };
+  static readonly string[] Pages = { "Now", "Games", "Autotune", "Battery", "History", "Active time", "Overlay", "Settings" };
   const string Green = "#44D62C", Text1 = "#EEF2F0", Text2 = "#C9D1CD", Text3 = "#A9B3AF", CardBg = "#161A18", Edge = "#39423E", Blue = "#6F9FC4", Amber = "#FFB020";
 
   // ---------------- small helpers ----------------
@@ -120,6 +120,7 @@ static partial class GameMode {
     if (!ok) throw new Exception("mode " + d.Name + " is not in the list"); File.Copy(List, List + ".bak", true); File.WriteAllText(List, string.Join("\r\n", lines.ToArray()).TrimEnd() + "\r\n", new UTF8Encoding(false));
   }
   static void RemoveGame(string game) {
+    if (IsLocked(game)) SetLock(game, false);
     List<string> lines = new List<string>(Regex.Split(File.ReadAllText(List), "\r?\n")); string section = ""; File.Copy(List, List + ".bak", true);
     for (int i = 0; i < lines.Count; i++) { Match m = Regex.Match(lines[i], @"^\s*\[(\w+)\]\s*$"); if (m.Success) { section = m.Groups[1].Value.ToLower(); continue; } m = Regex.Match(lines[i], @"^\s*(.+?)\s*=\s*[^=]+$"); if (section == "games" && m.Success && !lines[i].TrimStart().StartsWith("#") && Same(m.Groups[1].Value, game)) { lines.RemoveAt(i); i--; } }
     File.WriteAllText(List, string.Join("\r\n", lines.ToArray()).TrimEnd() + "\r\n", new UTF8Encoding(false));
@@ -131,7 +132,7 @@ static partial class GameMode {
     return !c && !g ? null : (c && g ? (Same(cw, gw) ? cw + " keeps both the processor and the graphics at their power limit" : cw + " keeps the processor at its power limit and " + (p[3] == "" ? "something else" : gw) + " the graphics") + ", so both run on High." : c ? cw + " keeps the processor at its power limit, so it runs on High." : gw + " keeps the graphics at their power limit, so they run on High.") + " Back to Balanced once it has been quiet for 2 minutes."; }
   static string WorkTitle() { string s = ReadOr(F("working.txt"), "").Trim('\uFEFF'); return Regex.IsMatch(s, "^high\thigh", RegexOptions.IgnoreCase) ? "CPU and GPU on High" : Regex.IsMatch(s, "^high", RegexOptions.IgnoreCase) ? "CPU on High" : "GPU on High"; }
   static string TuneWord(string game, string mode) {
-    if (Same(mode, "ignore")) return "Not a game"; if (NeverTuned(game)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; Learned l = FindLearned(game); Count c = FindCount(game);
+    if (Same(mode, "ignore")) return "Not a game"; if (NeverTuned(game)) return "Never tuned"; if (Same(mode, "Balanced") || Same(mode, "Silent")) return "Off in " + mode; if (IsLocked(game)) return "Locked"; Learned l = FindLearned(game); Count c = FindCount(game);
     return c.Min < FirstHour && (l != null || c.Min >= 1) ? "Waiting, " + Math.Floor(c.Min) + " of 60 min" : l == null ? "Not started" : l.Final ? "Settled" : l.Quiet > 0 ? "Learning, " + Math.Round(l.Quiet) + " of 45 min" : "Learning";
   }
   // no game running: set a mode right now (it lasts until a game closes or the charger is plugged or unplugged)
@@ -150,7 +151,7 @@ static partial class GameMode {
   static void ShowMain(string at) {
     if (at != null) page = at; if (main != null) { main.Close(); }
     if (look == null) look = (ResourceDictionary)XamlReader.Parse(LookXaml);
-    Window w = new Window { Title = Title, Width = Math.Min(1200, SystemParameters.WorkArea.Width - 40), Height = Math.Min(820, SystemParameters.WorkArea.Height - 40), MinWidth = 900, MinHeight = 560, Background = B("#0E1110"), Foreground = B(Text1), FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontSize = 14, WindowStartupLocation = WindowStartupLocation.CenterScreen, UseLayoutRounding = true };
+    Window w = new Window { Title = Title, Width = Math.Min(1200, SystemParameters.WorkArea.Width - 40), Height = Math.Min(820, SystemParameters.WorkArea.Height - 40), MinWidth = 900, MinHeight = 610, Background = B("#0E1110"), Foreground = B(Text1), FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontSize = 14, WindowStartupLocation = WindowStartupLocation.CenterScreen, UseLayoutRounding = true };
     w.Resources = look; main = w; w.Icon = IconImage();
     w.SourceInitialized += delegate { IntPtr h = new WindowInteropHelper(w).Handle; int on = 1, c = 0x0B0C0A; DwmSetWindowAttribute(h, 20, ref on, 4); DwmSetWindowAttribute(h, 35, ref c, 4); };
     DockPanel d = new DockPanel(); nav = new StackPanel(); DockPanel side = new DockPanel { Width = 200, Background = B("#0A0C0B"), LastChildFill = true }; StackPanel foot = new StackPanel { Margin = new Thickness(24, 0, 24, 20) }; DockPanel.SetDock(foot, Dock.Bottom); side.Children.Add(foot); nav.Margin = new Thickness(12, 16, 12, 0); side.Children.Add(nav); DockPanel.SetDock(side, Dock.Left); d.Children.Add(side);
@@ -164,11 +165,11 @@ static partial class GameMode {
   }
   static void Go(string at) {
     page = at; tick = null; nav.Children.Clear();
-    string[] icons = { "M3,14 A7,7 0 1 1 17,14 M10,14 L13.5,9", "M3,4 h6 v5 h-6 z M11,4 h6 v5 h-6 z M3,11 h6 v5 h-6 z M11,11 h6 v5 h-6 z", "M3,16 v-4 h5 v-4 h5 v-4 h4", "M2,6 h13 v8 h-13 z M17.5,9 v2 M5,9 v2 M8,9 v2", "M3,16 v-7 M8,16 v-12 M13,16 v-5 M17,16 v-9", "M2,4 h16 v12 h-16 z M5,7 h7", "M3,6 h8 M15,6 h2 M13,4 v4 M3,14 h2 M9,14 h8 M7,12 v4" };
+    string[] icons = { "M3,14 A7,7 0 1 1 17,14 M10,14 L13.5,9", "M3,4 h6 v5 h-6 z M11,4 h6 v5 h-6 z M3,11 h6 v5 h-6 z M11,11 h6 v5 h-6 z", "M3,16 v-4 h5 v-4 h5 v-4 h4", "M2,6 h13 v8 h-13 z M17.5,9 v2 M5,9 v2 M8,9 v2", "M3,16 v-7 M8,16 v-12 M13,16 v-5 M17,16 v-9", "M10,3 A7,7 0 1 1 9.99,3 M10,6 v4 l3,2", "M2,4 h16 v12 h-16 z M5,7 h7", "M3,6 h8 M15,6 h2 M13,4 v4 M3,14 h2 M9,14 h8 M7,12 v4" };
     for (int i = 0; i < Pages.Length; i++) { string p = Pages[i]; bool on = p == at; StackPanel s = new StackPanel { Orientation = Orientation.Horizontal };
       s.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(icons[i]), Stroke = B(on ? Green : Text3), StrokeThickness = 1.6, Width = 20, Height = 20, Margin = new Thickness(0, 0, 12, 0), StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, VerticalAlignment = VerticalAlignment.Center }); s.Children.Add(T(p, 14, on ? "#FFFFFF" : Text2, on));
       Button b = new Button { Content = s, Style = (Style)look["Nav"], Background = on ? B("#1F2522") : Brushes.Transparent }; System.Windows.Automation.AutomationProperties.SetName(b, p); b.Click += delegate { Go(p); }; nav.Children.Add(b); }
-    FrameworkElement e; try { e = at == "Games" ? GamesPage() : at == "Autotune" ? TunePage() : at == "Battery" ? BatteryPage() : at == "History" ? HistoryPage() : at == "Overlay" ? OverlayPage() : at == "Settings" ? SettingsPage() : NowPage(); } catch (Exception x) { Log(x); e = T("This page could not be shown: " + x.Message, 14, Text2); }
+    FrameworkElement e; try { e = at == "Games" ? GamesPage() : at == "Autotune" ? TunePage() : at == "Battery" ? BatteryPage() : at == "History" ? HistoryPage() : at == "Active time" ? PlayPage() : at == "Overlay" ? OverlayPage() : at == "Settings" ? SettingsPage() : NowPage(); } catch (Exception x) { Log(x); e = T("This page could not be shown: " + x.Message, 14, Text2); }
     e.Margin = new Thickness(32, 26, 32, 30); if (at == "Games") body.Content = e; else body.Content = new ScrollViewer { Content = e, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }; if (tick != null) try { tick(); } catch (Exception x) { Log(x); }
   }
 
