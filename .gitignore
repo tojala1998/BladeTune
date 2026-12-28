@@ -37,3 +37,5 @@ app/quiet-60hz-off
 app/panelhz-before.txt
 app/movie-off
 *.obj
+app/overlay-on
+app/overlay-corner.txt

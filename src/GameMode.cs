@@ -45,7 +45,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       else if (a[i] == "-quiet") quiet = i + 1 < a.Length && !a[i + 1].StartsWith("-") ? a[++i] : ""; else if (a[i] == "-open") openNow = true; else if (a[i] == "-welcome") openNow = again = true; else if (a[i] == "-page") page = a[++i]; else if (a[i] == "-menu") menu = true; else if (a[i] == "-perf") perfDir = a[++i];                                  // tests
       else if (a[i] == "-rate" && i + 1 < a.Length) rate = a[++i]; else if (a[i] == "-steam") steamDir = a[++i]; else if (a[i] == "-claude") claudeExe = a[++i];
     }
-    if (rate != null) return RateMain(rate); if (quiet != null) return QuietMain(quiet);
+    if (Array.IndexOf(a, "-overlay") >= 0 && shot != null) return StripPicture(); if (rate != null) return RateMain(rate); if (quiet != null) return QuietMain(quiet);
     if (live != null) { using (Mutex one = new Mutex(false, @"Local\BladeTuneTune")) { bool ok = false; try { ok = one.WaitOne(0); } catch (AbandonedMutexException) { ok = true; } if (!ok) return 0; try { Live(live, game); } catch (Exception e) { Log(e); } finally { one.ReleaseMutex(); } } return 0; }
     if (learn != null) { try { byte[] o = new UTF8Encoding(false).GetBytes(Learn(learn, game)); using (Stream s = Console.OpenStandardOutput()) s.Write(o, 0, o.Length); return 0; } catch (Exception e) { Log(e); return 1; } }
     if (key == 0) key = KeyLetter()[0]; if (again) File.Delete(Path.Combine(Dir, "welcomed")); if (openNow) { EventWaitHandle there; if (EventWaitHandle.TryOpenExisting(OpenSignal, out there)) { there.Set(); return 0; } }
@@ -62,8 +62,10 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       HwndSource src = new HwndSource(new HwndSourceParameters("BladeTuneHotkey") { ParentWindow = new IntPtr(-3) });
       rebind = delegate(uint k) { UnregisterHotKey(src.Handle, 1); if (RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, k)) { key = k; return true; } RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, key); return false; };
       int tries = 0; DispatcherTimer retry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; retry.Tick += delegate { if (RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, key) || ++tries > 60) retry.Stop(); }; if (!RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, key)) retry.Start();   // no repeat, Alt+Ctrl+Shift
-      src.AddHook(delegate(IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) { if (m == 0x0312) { done = true; try { Toggle(); } catch (Exception e) { Log(e); } } return IntPtr.Zero; });
+      int tries2 = 0; DispatcherTimer retry2 = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; retry2.Tick += delegate { if (RegisterHotKey(src.Handle, 2, 0x4000 | 1, 'B')) { stripKey = true; retry2.Stop(); } else if (++tries2 > 60) retry2.Stop(); }; stripKey = RegisterHotKey(src.Handle, 2, 0x4000 | 1, 'B'); if (!stripKey) retry2.Start();   // Alt+B: the overlay
+      src.AddHook(delegate(IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) { if (m == 0x0312) { done = true; try { if (wp.ToInt32() == 2) ToggleStrip(); else Toggle(); } catch (Exception e) { Log(e); } } return IntPtr.Zero; });
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
+      if (Has("overlay-on")) try { ShowStrip(true); } catch (Exception e) { Log(e); }
       StartLookups();
       Dispatcher.Run(); return 0;
     }
