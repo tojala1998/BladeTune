@@ -32,7 +32,8 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, byte[] devmode);
   const string Title = "BladeTune";
-  static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory, List = Path.Combine(Dir, "game-profiles.txt");
+  static string Dir { get { return AppDomain.CurrentDomain.BaseDirectory; } }   // not a field: the files can be compiled in any order
+  static readonly string List = Path.Combine(Dir, "game-profiles.txt");
   static string shot, click; static double later; static string deskFile; static Window open; static string steamDir, claudeExe;
   static void Log(Exception e) { try { File.AppendAllText(Path.Combine(Dir, "BladeTune.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss  ") + e + "\r\n"); } catch { } }
 
