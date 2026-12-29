@@ -66,7 +66,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       src.AddHook(delegate(IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) { if (m == 0x0312) { done = true; try { if (wp.ToInt32() == 2) ToggleStrip(); else Toggle(); } catch (Exception e) { Log(e); } } return IntPtr.Zero; });
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
       try { ShowStrip(Has("overlay-on")); } catch (Exception e) { Log(e); }
-      StartLookups();
+      PadWatch(); StartLookups();
       Dispatcher.Run(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
     }
   }

@@ -27,7 +27,7 @@
 #    the battery allows. An empty file named "battery-games-off" keeps every game on Silent instead (switch on the Battery page).
 #    The optional clock caps on battery come from setup\Setup-Battery-Caps-Admin.ps1. The CPU cap is lifted while a game runs.
 #  - Heavy work: with no game running, plugged in and on Balanced, a program that keeps the processor or the graphics at its power
-#    limit for 25 s gets more: that part goes to High (normal fans), and back after 2 quiet minutes. It goes by the load, not by the
+#    limit for 2 minutes gets more (Windows Defender's scans don't count): that part goes to High (normal fans), and back after 2 quiet minutes. It goes by the load, not by the
 #    program. A mode picked by hand is never touched. Benchmarks get one fixed mode for the whole run (processor: Boost, graphics:
 #    Full; a line in the list wins). An empty file named "work-off" switches both off (Settings page).
 #  - After a PC restart or a new sign-in: Balanced plugged in, Silent on battery, never the mode Synapse saved. A game that already runs
@@ -96,9 +96,10 @@ $Benchmarks    = '^(3dmark.*|pcmark.*|superposition.*|furmark.*|gravitymark.*|oc
 # Heavy work: when does a part count as held back by its power limit, and when is it quiet again?
 $WorkCpuWatts    = if (($config.workCpuWatts -as [double]) -gt 0) { [double]$config.workCpuWatts } else { 46 }   # "workCpuWatts" in config.json. On the Blade 16 2023, Balanced holds the processor at about 47-56 W under load
 $WorkGpuRoom     = 8     # graphics within this many watts of the limit nvidia-smi reports
-$WorkCpuQuiet    = $WorkCpuWatts - 6    # below this = the processor's work is done
+$WorkCpuQuiet    = $WorkCpuWatts    # the processor's work is done once it is below this for more than half of the time (on High, everyday use often jumps above it)
 $WorkGpuQuiet    = 90    # the same for the graphics
-$WorkUpSeconds   = 25
+$WorkUpSeconds   = 120
+$WorkIgnore      = 'MsMpEng', 'MpDefenderCoreService', 'NisSrv'    # Windows Defender: a scan in the background needs no extra power
 $WorkDownSeconds = 120
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -567,6 +568,7 @@ function Find-Trigger {
 
 # ---- heavy work without a game: more power for as long as it lasts ----
 function Get-CpuWatts { [BladeTuneWatcher.Load]::CpuWatts() }
+function Get-Busiest { [BladeTuneWatcher.Load]::Busiest() }
 function Get-GpuLoad {   # watts and limit; nvidia-smi would wake up a sleeping chip, so it is only asked while the chip is busy
   if ([BladeTuneWatcher.Load]::GpuBusy() -lt 50) { return 0, 0 }
   $v = ((& nvidia-smi --query-gpu=power.draw,enforced.power.limit --format=csv,noheader,nounits 2>$null) | Select-Object -First 1) -split ',\s*'
@@ -580,13 +582,13 @@ function Add-WorkSample($list, [bool]$held, [bool]$busy) {
   $list.Add([pscustomobject]@{ T = Get-Date; Held = $held; Busy = $busy })
   while ($list.Count -and ((Get-Date) - $list[0].T).TotalSeconds -gt $WorkDownSeconds + 30) { $list.RemoveAt(0) }
 }
-function Test-WorkHeld($list, [int]$least) {     # at the limit, nearly all the time
+function Test-WorkHeld($list, [int]$seconds) {   # at the limit, nearly all the time, with at least one reading per so many seconds
   $from = (Get-Date).AddSeconds(-$WorkUpSeconds); if (-not $list.Count -or $list[0].T -gt $from) { return $false }
-  $r = @($list | Where-Object { $_.T -gt $from }); return $r.Count -ge $least -and @($r | Where-Object { $_.Held }).Count -ge $r.Count * 0.8
+  $r = @($list | Where-Object { $_.T -gt $from }); return $r.Count -ge [math]::Floor($WorkUpSeconds / $seconds) -and @($r | Where-Object { $_.Held }).Count -ge $r.Count * 0.8
 }
-function Test-WorkQuiet($list) {                 # a short burst doesn't count as work
+function Test-WorkQuiet($list, [double]$share = 0.1) {   # a short burst doesn't count as work
   $from = (Get-Date).AddSeconds(-$WorkDownSeconds); if (-not $list.Count -or $list[0].T -gt $from) { return $false }
-  $r = @($list | Where-Object { $_.T -gt $from }); return @($r | Where-Object { $_.Busy }).Count -le $r.Count * 0.1
+  $r = @($list | Where-Object { $_.T -gt $from }); return @($r | Where-Object { $_.Busy }).Count -le $r.Count * $share
 }
 function Clear-Work { $script:workOn = $null; Remove-Item $workFile -ErrorAction SilentlyContinue }
 # Is the laptop still in the state this script left it in? $null = could not be read
@@ -726,7 +728,7 @@ function Set-Work([string]$cpu, [string]$gpu) {
   if ((Test-WorkByHand) -ne $false) { return }
   $on = $script:workOn
   if ($cpu -eq 'medium' -and $gpu -eq 'medium') { Write-Log 'heavy work is over: Custom -> Balanced'; Clear-Work; Set-PerfMode 'balanced'; Confirm-PerfState 'Balanced'; return }
-  $whoC = if ($cpu -ne 'high') { '' } elseif ($on -and $on.Cpu -eq 'high') { $on.WhoCpu } else { [BladeTuneWatcher.Load]::Busiest() }
+  $whoC = if ($cpu -ne 'high') { '' } elseif ($on -and $on.Cpu -eq 'high') { $on.WhoCpu } else { Get-Busiest }
   $whoG = if ($gpu -ne 'high') { '' } elseif ($on -and $on.Gpu -eq 'high') { $on.WhoGpu } else { [BladeTuneWatcher.Load]::GpuTop }
   Write-Log "heavy work: CPU $cpu$(if ($whoC) { " ($whoC)" }), GPU $gpu$(if ($whoG) { " ($whoG)" }), normal fans"
   $script:workOn = @{ Cpu = $cpu; Gpu = $gpu; WhoCpu = $whoC; WhoGpu = $whoG }
@@ -742,12 +744,12 @@ function Step-Work {   # every scan while no game runs, plugged in, not on hold
   Add-WorkSample $script:workCpu $held ($w -ge $WorkCpuQuiet)
   if ($script:workScan % 3 -eq 0) { $gw, $gl = Get-GpuLoad; Add-WorkSample $script:workGpu ($gl -ge 60 -and $gw -ge $gl - $WorkGpuRoom) ($gw -ge $WorkGpuQuiet) }
   $script:workScan++; $script:workLast = Get-Date
-  $on = $script:workOn; $quietC = Test-WorkQuiet $script:workCpu; $quietG = Test-WorkQuiet $script:workGpu
+  $on = $script:workOn; $quietC = Test-WorkQuiet $script:workCpu 0.5; $quietG = Test-WorkQuiet $script:workGpu
   if ($script:workBlock) { if ($quietC -and $quietG) { $script:workBlock = $false }; return }
   if ($on -and ($script:workScan % 5 -eq 0 -or $script:workHand) -and (Test-WorkByHand)) { return }
   $cpu = if ($on) { $on.Cpu } else { 'medium' }; $gpu = if ($on) { $on.Gpu } else { 'medium' }; $old = "$cpu/$gpu"
-  if ($cpu -ne 'high') { if (Test-WorkHeld $script:workCpu 8) { $cpu = 'high' } } elseif ($quietC) { $cpu = 'medium' }
-  if ($gpu -ne 'high') { if (Test-WorkHeld $script:workGpu 3) { $gpu = 'high' } } elseif ($quietG) { $gpu = 'medium' }
+  if ($cpu -ne 'high') { if (Test-WorkHeld $script:workCpu 3) { if ((Get-Busiest) -in $WorkIgnore) { $script:workCpu.Clear(); [BladeTuneWatcher.Load]::Mark() } else { $cpu = 'high' } } } elseif ($quietC) { $cpu = 'medium' }
+  if ($gpu -ne 'high') { if (Test-WorkHeld $script:workGpu 8) { $gpu = 'high' } } elseif ($quietG) { $gpu = 'medium' }
   if ("$cpu/$gpu" -ne $old) { Set-Work $cpu $gpu; $script:workLast = Get-Date }
 }
 

@@ -15,6 +15,7 @@ app/learn-off
 app/game-learned.txt
 app/game-played.txt
 app/game-locked.txt
+app/pad-sleep.txt
 app/playtime.txt*
 app/game-live.txt
 app/game-suggestions.txt
