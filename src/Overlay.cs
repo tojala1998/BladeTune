@@ -2,7 +2,7 @@
 //   FPS, CPU and GPU: how busy and how hot, graphics memory and normal memory. In a game the numbers are the recorder's (once a second), so it costs
 //   next to nothing. Without a game it asks Windows and the NVIDIA driver itself, and keeps HWiNFO running for the CPU temperature (KeepSensors). On battery
 //   it does neither, so the NVIDIA chip can sleep. It takes no clicks and no focus and is not in Alt+Tab. A game in exclusive full screen covers it.
-//   Files: overlay-on = it is on (stays that way after a restart), overlay.txt = how it looks (the Overlay page in the app writes it).
+//   Files: overlay-on = it is on (stays that way after a restart), overlay-screen.txt = the screen it was on, overlay.txt = how it looks (the Overlay page in the app writes it).
 //   Tests: -overlay with -shot <png> draws one picture; -perf <recordings folder> takes the numbers from there.
 using System; using System.Collections.Generic; using System.Globalization; using System.IO; using System.Runtime.InteropServices; using System.Windows; using System.Windows.Controls; using System.Windows.Controls.Primitives; using System.Windows.Interop; using System.Windows.Media; using System.Windows.Media.Imaging; using System.Windows.Threading;
 
@@ -149,19 +149,34 @@ static partial class GameMode {
   // overlay that shows, hides or raises itself just after you leave a game breaks Alt+Tab (NVIDIA's did). So a new screen counts only after
   // the game was in front at three looks in a row, and nothing here ever changes which window is on top.
   static int stripSame; static IntPtr stripNext;
+  // Which screen it was on (overlay-screen.txt), so it comes back there after a restart. The screen's own id: two of the same model differ, and it survives a
+  // restart or a dock. stripBack = still has to go back there; a screen that is missing (or wakes up late) is waited for, and its id is kept.
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct OMonitorX { public int Size; public ORect All, Work; public uint Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct ODisplay { public int Size; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Text; public uint Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Id; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Key; }
+  delegate bool OnScreen(IntPtr m, IntPtr dc, IntPtr r, IntPtr p);
+  [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] static extern bool GetMonitorInfoX(IntPtr m, ref OMonitorX i);
+  [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, OnScreen f, IntPtr p);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string device, uint i, ref ODisplay d, uint flags);
+  static bool stripBack; static IntPtr stripKept; static string stripHome = "";
+  static string ScreenId(IntPtr m) { OMonitorX i = new OMonitorX(); i.Size = Marshal.SizeOf(typeof(OMonitorX)); if (!GetMonitorInfoX(m, ref i)) return ""; ODisplay d = new ODisplay(); d.Size = Marshal.SizeOf(typeof(ODisplay)); return EnumDisplayDevicesW(i.Name, 0, ref d, 1) ? d.Id ?? "" : ""; }
+  static List<IntPtr> Screens() { List<IntPtr> all = new List<IntPtr>(); EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr m, IntPtr a, IntPtr b, IntPtr c) { all.Add(m); return true; }, IntPtr.Zero); return all; }
+  static void KeepScreen() { if (stripBack || stripOn == stripKept) return; stripKept = stripOn; string id = ScreenId(stripOn); if (id == "" || Same(id, stripHome)) return; stripHome = id; try { File.WriteAllText(F("overlay-screen.txt"), id); } catch (Exception e) { Log(e); } }
   static void PlaceStrip(Seen s) {
     IntPtr h = new WindowInteropHelper(strip).Handle; if (h == IntPtr.Zero) return; IntPtr front = GetForegroundWindow();
+    if (stripBack) foreach (IntPtr k in Screens()) if (Same(ScreenId(k), stripHome)) { stripOn = k; stripBack = false; break; }
     if (stripOn == IntPtr.Zero) stripOn = MonitorFromWindow(front, 1);
-    else if (s.App != "" && front != IntPtr.Zero && Same(FrontProgram(front), Path.GetFileNameWithoutExtension(s.App))) { IntPtr m1 = MonitorFromWindow(front, 1); stripSame = m1 == stripNext ? stripSame + 1 : 1; stripNext = m1; if (stripSame >= 3) stripOn = m1; } else stripSame = 0;
-    OMonitor m = new OMonitor(); m.Size = Marshal.SizeOf(typeof(OMonitor)); if (!GetMonitorInfoW(stripOn, ref m)) { stripOn = IntPtr.Zero; return; }      // that screen is gone: next time
+    else if (s.App != "" && front != IntPtr.Zero && Same(FrontProgram(front), Path.GetFileNameWithoutExtension(s.App))) { IntPtr m1 = MonitorFromWindow(front, 1); stripSame = m1 == stripNext ? stripSame + 1 : 1; stripNext = m1; if (stripSame >= 3) { stripOn = m1; stripBack = false; } } else stripSame = 0;
+    OMonitor m = new OMonitor(); m.Size = Marshal.SizeOf(typeof(OMonitor)); if (!GetMonitorInfoW(stripOn, ref m)) { stripOn = stripKept = IntPtr.Zero; stripBack = stripHome != ""; return; }      // that screen is gone: next time, and back when it returns
+    KeepScreen();
     ORect r; if (!GetWindowRect(h, out r)) return; string c = dress.Corner; int gap = dress.Gap, x = c.EndsWith("left") ? m.All.L + gap : c.EndsWith("center") ? (m.All.L + m.All.R - (r.R - r.L)) / 2 : m.All.R - (r.R - r.L) - gap, y = c.StartsWith("Top") ? m.All.T + gap : m.Work.B - (r.B - r.T) - gap;
     if (x != r.L || y != r.T) SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x1 | 0x4 | 0x10 | 0x200);      // same size, same order, no focus
   }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   static string FrontProgram(IntPtr h) { uint id; GetWindowThreadProcessId(h, out id); try { using (System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById((int)id)) return p.ProcessName; } catch { return ""; } }
-  static void ShowStrip(bool on) {
+  static void ShowStrip(bool on) { ShowStrip(on, false); }
+  static void ShowStrip(bool on, bool restart) {      // restart: it was already on, so back to the screen it was on
     if (!on) { if (stripTick != null) stripTick.Stop(); if (strip != null) strip.Close(); strip = null; stripTick = null; try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return; }
-    if (strip != null) return; stripOn = IntPtr.Zero; CpuBusy(); sensorTries = 0; dress = Dress.Load(); stripLast = null; strip = StripWindow(); FillStrip(strip); Action step = delegate { Seen s = stripLast = Look(); stripShow(s); PlaceStrip(s); KeepSensors(true, s.CpuT); };
+    if (strip != null) return; stripOn = stripKept = IntPtr.Zero; stripHome = ReadOr(F("overlay-screen.txt"), "").Trim(); stripBack = restart && stripHome != ""; CpuBusy(); sensorTries = 0; dress = Dress.Load(); stripLast = null; strip = StripWindow(); FillStrip(strip); Action step = delegate { Seen s = stripLast = Look(); stripShow(s); PlaceStrip(s); KeepSensors(true, s.CpuT); };
     strip.Show(); strip.UpdateLayout(); step(); stripTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; stripTick.Tick += delegate { try { step(); } catch (Exception e) { Log(e); } }; stripTick.Start();
   }
   static void ToggleStrip() { bool on = strip == null; ShowStrip(on); Flag("overlay-on", on); }

@@ -1,7 +1,7 @@
 # Install.ps1  -  sets BladeTune up in the folder it is in. No admin needed. Safe to run again (for example after an update).
 #   1. checks that app\bhelper.exe is there and can read this laptop
 #   2. makes app\config.json and app\game-profiles.txt if you don't have them yet (never overwrites yours)
-#   3. builds app\BladeTune.exe from src with the C# compiler that comes with Windows
+#   3. builds app\BladeTune.exe and "app\BladeTune Menu.exe" from src with the C# compiler that comes with Windows
 #   4. adds BladeTune to your Start menu and Startup folder, and starts it
 #
 # After an update it also stops the old version first. Close your games before that.
@@ -49,7 +49,9 @@ Get-Process BladeTune -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
 Get-Scripts | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }   # the old ones would keep the new ones from starting
 Start-Sleep -Milliseconds 500
 Move-Item -LiteralPath $new $exe -Force
-Write-Host '3. built app\BladeTune.exe'
+& "$fw\csc.exe" /nologo /target:winexe /optimize "/win32icon:$src\BladeTune.ico" "/out:$(Join-Path $app 'BladeTune Menu.exe')" "$src\menu\BladeTuneMenu.cs"
+if ($LASTEXITCODE) { throw 'Building BladeTune Menu.exe failed.' }
+Write-Host '3. built app\BladeTune.exe and app\BladeTune Menu.exe'
 
 # 4. start
 $vbs = Join-Path $app 'Start-BladeTune.vbs'

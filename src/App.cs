@@ -188,9 +188,10 @@ static partial class GameMode {
     fresh(); tray.Visible = true; DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) }; t.Tick += delegate { try { fresh(); } catch { } }; t.Start();
   }
   // "-open" from the Start menu reaches the copy that is already running through this signal
-  static readonly string Here = Math.Abs(Dir.ToLowerInvariant().GetHashCode()).ToString(), OpenSignal = @"Local\BladeTuneOpen" + Here;   // one running copy per folder
+  static readonly string Here = Math.Abs(Dir.ToLowerInvariant().GetHashCode()).ToString(), OpenSignal = @"Local\BladeTuneOpen" + Here, MenuSignal = @"Local\BladeTuneMenu" + Here;   // one running copy per folder
   static partial void Testing(ref bool on);   // filled in only in the test build
-  static void ListenForOpen() { Dispatcher ui = Dispatcher.CurrentDispatcher; EventWaitHandle e = new EventWaitHandle(false, EventResetMode.AutoReset, OpenSignal); Thread t = new Thread(delegate() { while (true) { e.WaitOne(); ui.BeginInvoke(new Action(delegate { try { OpenApp(); } catch (Exception x) { Log(x); } })); } }); t.IsBackground = true; t.Start(); }
+  static void ListenForOpen() { Listen(OpenSignal, OpenApp); Listen(MenuSignal, Toggle); }                // MenuSignal: from "BladeTune Menu.exe", so a keyboard program can open the menu without sending the game a key
+  static void Listen(string signal, Action act) { Dispatcher ui = Dispatcher.CurrentDispatcher; EventWaitHandle e = new EventWaitHandle(false, EventResetMode.AutoReset, signal); Thread t = new Thread(delegate() { while (true) { e.WaitOne(); ui.BeginInvoke(new Action(delegate { try { act(); } catch (Exception x) { Log(x); } })); } }); t.IsBackground = true; t.Start(); }
 
   const string LookXaml = @"<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
   <Style x:Key='Focus'><Setter Property='Control.Template'><Setter.Value><ControlTemplate><Rectangle Stroke='White' StrokeThickness='2' RadiusX='7' RadiusY='7' Margin='-3'/></ControlTemplate></Setter.Value></Setter></Style>

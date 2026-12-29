@@ -28,6 +28,8 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
   [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  static Action askFocus;   // Windows only lets a program take the focus after a shortcut of its own: borrow F24 for a moment, a key games do not use
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, byte[] devmode);
@@ -64,9 +66,11 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       rebind = delegate(uint k) { UnregisterHotKey(src.Handle, 1); if (RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, k)) { key = k; return true; } RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, key); return false; };
       int tries = 0; DispatcherTimer retry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; retry.Tick += delegate { if (RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, key) || ++tries > 60) retry.Stop(); }; if (!RegisterHotKey(src.Handle, 1, 0x4000 | 1 | 2 | 4, key)) retry.Start();   // no repeat, Alt+Ctrl+Shift
       int tries2 = 0; DispatcherTimer retry2 = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; retry2.Tick += delegate { if (RegisterHotKey(src.Handle, 2, 0x4000 | 1, 'B')) { stripKey = true; retry2.Stop(); } else if (++tries2 > 60) retry2.Stop(); }; stripKey = RegisterHotKey(src.Handle, 2, 0x4000 | 1, 'B'); if (!stripKey) retry2.Start();   // Alt+B: the overlay
-      src.AddHook(delegate(IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) { if (m == 0x0312) { done = true; try { if (wp.ToInt32() == 2) ToggleStrip(); else Toggle(); } catch (Exception e) { Log(e); } } return IntPtr.Zero; });
+      src.AddHook(delegate(IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) { if (m == 0x0312) { done = true; try { int id = wp.ToInt32(); if (id >= 20) { if (open != null) { SetForegroundWindow(new WindowInteropHelper(open).Handle); open.Activate(); } } else if (id == 2) ToggleStrip(); else Toggle(); } catch (Exception e) { Log(e); } } return IntPtr.Zero; });
+      askFocus = delegate { for (uint k = 0; k < 8; k++) RegisterHotKey(src.Handle, 20 + (int)k, 0x4000 | k, 0x87); keybd_event(0x87, 0, 0, UIntPtr.Zero); keybd_event(0x87, 0, 2, UIntPtr.Zero);
+        DispatcherTimer off = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; off.Tick += delegate { off.Stop(); for (int k = 0; k < 8; k++) UnregisterHotKey(src.Handle, 20 + k); }; off.Start(); };
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
-      try { ShowStrip(Has("overlay-on")); } catch (Exception e) { Log(e); }
+      try { ShowStrip(Has("overlay-on"), true); } catch (Exception e) { Log(e); }
       PadWatch(); StartLookups();
       Dispatcher.Run(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
     }
@@ -87,7 +91,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
     bool seen = true; w.Closing += delegate { seen = w.IsVisible; }; w.Closed += delegate { if (open == w) open = null; if ((string)w.Tag != "other" && seen) SetForegroundWindow(back); };   // the game gets focus back
     w.Show(); IntPtr me = new WindowInteropHelper(w).Handle; SetForegroundWindow(me); w.Activate();
     int left = 10; DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };   // for the first second, ask again if Windows did not give it focus
-    t.Tick += delegate { if (open != w || left-- <= 0 || GetForegroundWindow() == me) { t.Stop(); return; } SetForegroundWindow(me); w.Activate(); }; t.Start();
+    t.Tick += delegate { if (open != w || left-- <= 0 || GetForegroundWindow() == me) { t.Stop(); return; } if (left == 8 && askFocus != null) askFocus(); else { SetForegroundWindow(me); w.Activate(); } }; t.Start();
   }
 
   const string Xaml = @"<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
