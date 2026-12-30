@@ -72,7 +72,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
         DispatcherTimer off = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; off.Tick += delegate { off.Stop(); for (int k = 0; k < 8; k++) UnregisterHotKey(src.Handle, 20 + k); }; off.Start(); };
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
       try { ShowStrip(Has("overlay-on"), true); } catch (Exception e) { Log(e); }
-      PadWatch(); NoteWatch(); StartLookups();
+      PadWatch(); NoteWatch(); ScreenWatch(); StartLookups();
       Dispatcher.Run(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
     }
   }
@@ -127,7 +127,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
     if (!hot) { head.Text = "Did you just start a game?"; body.Text = "\"" + game + "\" isn't in your list yet. Pick a performance mode and it will be used every time. If you don't pick one, it stays on " + mode + "."; }
     else if (game == "") { head.Text = "No game is running"; body.Text = "Open this while a game is running to change its mode, or edit the whole list."; }
     else {
-      head.Text = game; body.Text = (now == null ? "Not in your list yet." : "Now set to " + now + ".") + " Whatever you pick becomes the default for this game.";
+      head.Text = game; body.Text = (now == null ? "Not in your list yet." : "Now set to " + now + ".") + " Whatever you pick becomes the default for this game" + (ScreenName() == "" ? "." : " on this screen (" + ScreenName() + ").");
       if (File.Exists(Path.Combine(Dir, "hold"))) body.Text += " Hold is on, so it is saved but not applied now.";
       else if (QuietText() != null) body.Text += " Quiet mode is on, so it is saved and used once that is over.";
       else if (System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus != System.Windows.Forms.PowerLineStatus.Online) body.Text += File.Exists(Path.Combine(Dir, "battery-games-off")) ? " On battery it stays on Silent; your pick is used when you plug in." : " It works on battery too, as far as the battery allows.";
@@ -304,7 +304,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
     System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
     string schema = "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":" + js.Serialize(names) + "},\"expected\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"settings\":{\"type\":\"string\"},\"whatif\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"mode\",\"expected\",\"reason\",\"settings\",\"whatif\"],\"additionalProperties\":false}";
     string q = "I want to play the PC game " + js.Serialize(g.Name) + (g.Id != "" ? " (Steam app " + g.Id + ")" : g.Program != "" ? " (not from Steam; program: " + Path.GetFileName(g.Program) + ")"   /* no full path: that can hold a user name */ : "") + ". Search the web, at most 4 searches, for the best graphics settings, how it performs on hardware like mine, and whether the CPU or the GPU limits it.\n"
-      + "Laptop: " + Setting("laptop", "a Razer Blade") + ". Screen: " + Setting("screens", "the laptop's own") + ".\n"
+      + "Laptop: " + Setting("laptop", "a Razer Blade") + ". " + (ScreenAsk() ?? "Screen: " + Setting("screens", "the laptop's own") + ".") + "\n"
       + "Pick the performance mode that fits. High and medium are power limits: do not pay for heat and fan noise the game cannot use, but do not hold a demanding game back.\n- " + string.Join("\n- ", modes.ToArray()) + "\n"
       + "mode: one of the names above. expected: likely FPS and graphics settings, at most 15 words. reason: one plain sentence, at most 25 words; say so if you found no real benchmarks and are guessing from the game's type and age. settings: the graphics settings to use for the best balance of looks and smooth play on this laptop, naming the few that matter most (upscaling, frame generation, ray tracing, the expensive ones to lower), at most 60 words. "
       + "whatif: 2 or 3 short entries, at most 25 words each, on what changes if I pick a different mode than yours: one for going up and one for going down (skip a direction that does not exist). Start each with the mode name and a colon. Give the rough FPS gained or lost and whether it is worth the extra heat, power and fan noise, or why lowering is a bad idea if the game loads both CPU and GPU. "
