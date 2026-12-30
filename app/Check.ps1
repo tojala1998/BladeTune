@@ -1,4 +1,4 @@
-﻿# Check.ps1  -  pre-run check before a benchmark or tuning test. Reads only; changes nothing.
+# Check.ps1  -  pre-run check before a benchmark or tuning test. Reads only; changes nothing.
 # Shows the REAL state (what the hardware enforces, not what a switch reported) and whether the recorder
 # is actually collecting data. PASS = fine, WARN = check it, FAIL = fix before the run.
 param([switch]$NoPause)
@@ -8,7 +8,7 @@ $bhelper = Join-Path $rc 'bhelper.exe'
 $pl      = Join-Path $rc 'recordings'
 $pmCsv   = Join-Path $env:ProgramFiles 'BladeTune\live\presentmon-live.csv'
 $config  = try { Get-Content -LiteralPath (Join-Path $rc 'config.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
-function Get-Watts([string]$level, [double]$fallback) { $w = $config.gpuWatts.$level -as [double]; if ($w -gt 0) { $w } else { $fallback } }
+function Get-Watts([string]$level) { $w = $config.gpuWatts.$level -as [double]; if ($w -gt 0) { $w } else { 0 } }   # 0 = not measured yet
 $script:fails = 0; $script:warns = 0
 function Show-Row([string]$status, [string]$what, [string]$detail) {
   $c = @{ PASS = 'Green'; WARN = 'Yellow'; FAIL = 'Red'; INFO = 'Gray' }[$status]
@@ -45,7 +45,7 @@ Show-Row $(if ($fan -eq 'Enable') { 'PASS' } else { 'WARN' }) 'Max fans' $fan
 $q = (& nvidia-smi --query-gpu=enforced.power.limit,power.default_limit,power.max_limit,power.draw,temperature.gpu,clocks_event_reasons.active --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ',\s*'
 if ($q.Count -ge 5) {
   $lim = $q[0] -as [double]
-  $need = if ($mode -eq 'Custom') { switch ($gpu) { 'High' { (Get-Watts 'high' 145) - 5 } 'Medium' { (Get-Watts 'medium' 130) - 5 } default { 0 } } } else { 0 }
+  $need = if ($mode -eq 'Custom') { switch ($gpu) { 'High' { [math]::Max(0, (Get-Watts 'high') - 5) } 'Medium' { [math]::Max(0, (Get-Watts 'medium') - 5) } default { 0 } } } else { 0 }
   $txt = "enforced $lim W (default $($q[1]), max $($q[2])), now $($q[3]) W, $($q[4]) C"
   if ($need -and $lim -lt $need) { Show-Row FAIL 'GPU power limit' "$txt  - GPU $gpu should allow ${need}+ W. Fix: bhelper.exe set gpu $($gpu.ToLower())" }
   else { Show-Row PASS 'GPU power limit' $txt }

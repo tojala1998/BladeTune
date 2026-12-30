@@ -50,21 +50,16 @@ static partial class GameMode {
     Border card = new Border { Child = s, Background = B("#F20E1110"), BorderBrush = B(Green), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(20, 14, 20, 14), MinWidth = 230, MaxWidth = 340 };
     Window w = new Window { Title = SaidTitle, Content = card, SizeToContent = SizeToContent.WidthAndHeight, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, Topmost = true, ShowInTaskbar = false, ShowActivated = false, Focusable = false, IsHitTestVisible = false, ResizeMode = ResizeMode.NoResize, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), UseLayoutRounding = true, WindowStartupLocation = WindowStartupLocation.Manual };
     w.SourceInitialized += delegate { IntPtr h = new WindowInteropHelper(w).Handle; SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x80 | 0x08000000); };   // clicks go through it, not in Alt+Tab, never gets the focus
-    Action place = delegate { Rect a = SaidArea(w); w.Left = a.Right - w.ActualWidth - 16; w.Top = a.Bottom - w.ActualHeight - 16; };
+    Action place = delegate { Rect a = SystemParameters.WorkArea; w.Left = a.Right - w.ActualWidth - 16; w.Top = a.Bottom - w.ActualHeight - 16; };      // the work area is the main monitor's: the message always shows there, whichever screen is in use
     w.Loaded += delegate { place(); }; w.SizeChanged += delegate { place(); }; return w;
   }
   const string SaidTitle = "BladeTune message";
   [System.Runtime.InteropServices.DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-  static IntPtr saidFront;
-  static Rect SaidArea(Window w) {      // the free part of the screen you are looking at: the one of the window in front when the message came
-    PresentationSource on = PresentationSource.FromVisual(w); if (saidFront == IntPtr.Zero || on == null) return SystemParameters.WorkArea;
-    System.Drawing.Rectangle a = WF.Screen.FromHandle(saidFront).WorkingArea; double k = on.CompositionTarget.TransformToDevice.M11; return new Rect(a.X / k, a.Y / k, a.Width / k, a.Height / k);
-  }
   static int SaidMain(string first, string text, string more) {
     try {
       if (shot == null) {
         for (int i = 0; i < 100 && (GetAsyncKeyState(0x12) & 0x8000) != 0; i++) Thread.Sleep(100);      // a window that appears during Alt+Tab can upset it
-        IntPtr old = FindWindow(null, SaidTitle); if (old != IntPtr.Zero) PostMessage(old, 0x10, IntPtr.Zero, IntPtr.Zero); saidFront = GetForegroundWindow();
+        IntPtr old = FindWindow(null, SaidTitle); if (old != IntPtr.Zero) PostMessage(old, 0x10, IntPtr.Zero, IntPtr.Zero);
       }
       Window w = SaidWindow(first, text, more);
       if (shot != null) { w.Loaded += delegate { w.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { System.Windows.Media.Imaging.RenderTargetBitmap r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(w.ActualWidth * 2), (int)(w.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32); r.Render((Visual)w.Content); System.Windows.Media.Imaging.PngBitmapEncoder p = new System.Windows.Media.Imaging.PngBitmapEncoder(); p.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); using (FileStream f = File.Create(shot)) p.Save(f); w.Close(); })); }; w.Opacity = 0; w.ShowDialog(); return 0; }

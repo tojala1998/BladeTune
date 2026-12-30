@@ -2,13 +2,14 @@
 #   1. checks that app\bhelper.exe is there and can read this laptop
 #   2. makes app\config.json and app\game-profiles.txt if you don't have them yet (never overwrites yours)
 #   3. builds app\BladeTune.exe and "app\BladeTune Menu.exe" from src with the C# compiler that comes with Windows
-#   4. adds BladeTune to your Start menu and Startup folder, and starts it
+#   4. the first time: measures this laptop's own GPU and CPU power limits (setup\Measure-Laptop.ps1, about a minute and a half, fans spin up)
+#   5. adds BladeTune to your Start menu and Startup folder, and starts it
 #
 # After an update it also stops the old version first. Close your games before that.
 #
-#   powershell -ExecutionPolicy Bypass -File Install.ps1 [-NoStartup] [-NoStart]
-#   -NoStartup: don't start it at sign-in     -NoStart: don't start it now
-param([switch]$NoStartup, [switch]$NoStart)
+#   powershell -ExecutionPolicy Bypass -File Install.ps1 [-NoStartup] [-NoStart] [-NoMeasure]
+#   -NoStartup: don't start it at sign-in     -NoStart: don't start it now     -NoMeasure: skip step 4
+param([switch]$NoStartup, [switch]$NoStart, [switch]$NoMeasure)
 $ErrorActionPreference = 'Stop'
 $app = Join-Path $PSScriptRoot 'app'; $src = Join-Path $PSScriptRoot 'src'
 $exe = Join-Path $app 'BladeTune.exe'; $bhelper = Join-Path $app 'bhelper.exe'
@@ -21,7 +22,11 @@ if ((Test-Path -LiteralPath (Join-Path $app 'active.txt')) -and (Get-Scripts)) {
 if (-not (Test-Path -LiteralPath $bhelper)) { Write-Host 'app\bhelper.exe is missing. See "Install" in the README for where to get it.' -ForegroundColor Red; exit 1 }
 $status = & $bhelper status 2>&1 | Out-String
 if ($status -notmatch 'Performance:\s*(\w+)') {
-  Write-Host 'bhelper cannot read this laptop, so BladeTune cannot work here:' -ForegroundColor Red; Write-Host $status.Trim(); exit 1 }
+  Write-Host 'bhelper cannot read this laptop, so BladeTune cannot work here:' -ForegroundColor Red; Write-Host $status.Trim()
+  $sku = "$((Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue).SystemSKU)"
+  if ($sku -match '^RZ09-048[23]') { Write-Host "This is a supported model ($($sku.Substring(0, 10))), but bhelper may not know its last letter: see setup\Patch-Bhelper.ps1." -ForegroundColor Yellow }
+  else { Write-Host "This laptop's model number is '$sku'. BladeTune works with what bhelper supports: the 2023 Blade 14 (RZ09-0482) and Blade 16 (RZ09-0483)." -ForegroundColor Yellow }
+  exit 1 }
 Write-Host "1. bhelper works (mode now: $($Matches[1]))"
 
 # 2. settings
@@ -34,7 +39,7 @@ if (-not (Test-Path -LiteralPath $cfg)) {
   $v = Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | Select-Object -First 1
   if ($v) { $c.screens = "$($v.CurrentHorizontalResolution)x$($v.CurrentVerticalResolution) at $($v.CurrentRefreshRate) Hz" }
   [IO.File]::WriteAllText($cfg, ($c | ConvertTo-Json -Depth 5))
-  Write-Host '2. made app\config.json: check "gpuWatts" in it (README, "Settings")'
+  Write-Host '2. made app\config.json'
 } else { Write-Host '2. kept your app\config.json' }
 $list = Join-Path $app 'game-profiles.txt'
 if (-not (Test-Path -LiteralPath $list)) { Copy-Item -LiteralPath (Join-Path $app 'game-profiles.example.txt') $list; Write-Host '   made app\game-profiles.txt from the example' }
@@ -53,7 +58,19 @@ Move-Item -LiteralPath $new $exe -Force
 if ($LASTEXITCODE) { throw 'Building BladeTune Menu.exe failed.' }
 Write-Host '3. built app\BladeTune.exe and app\BladeTune Menu.exe'
 
-# 4. start
+# 4. measure, once. Older versions filled in the numbers of the laptop BladeTune was written on, so those are measured again too
+$c = try { Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }; $w = $c.gpuWatts
+$known = ($w.low -as [double]) -gt 0 -and ($w.medium -as [double]) -gt 0 -and ($w.high -as [double]) -gt 0
+$old = "$($w.low)/$($w.medium)/$($w.high)/$($c.workCpuWatts)" -eq '110/130/145/46'
+if ($known -and -not $old) { Write-Host "4. kept the measured power limits (GPU low $($w.low), medium $($w.medium), high $($w.high) W)" }
+elseif ($NoMeasure) { Write-Host '4. not measured: run setup\Measure-Laptop.ps1 once, plugged in' -ForegroundColor Yellow }
+else {
+  Write-Host "4. measuring this laptop's power limits, about a minute and a half. The fans will spin up."
+  if ($old) { $c.gpuWatts = [pscustomobject]@{ low = $null; medium = $null; high = $null }; $c.workCpuWatts = $null; [IO.File]::WriteAllText($cfg, ($c | ConvertTo-Json -Depth 5)) }
+  & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'setup\Measure-Laptop.ps1')
+}
+
+# 5. start
 $vbs = Join-Path $app 'Start-BladeTune.vbs'
 $sh = New-Object -ComObject WScript.Shell
 $m = $sh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'BladeTune.lnk'))
@@ -61,8 +78,8 @@ $m.TargetPath = $exe; $m.Arguments = '-open'; $m.WorkingDirectory = $app; $m.Des
 if (-not $NoStartup) {
   $l = $sh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'BladeTune.lnk'))
   $l.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'; $l.Arguments = "`"$vbs`""; $l.WorkingDirectory = $app; $l.Description = 'BladeTune (Ctrl+Alt+Shift+P)'; $l.Save()
-  Write-Host '4. in the Start menu, and starts at sign-in (Settings page: "Start with Windows")'
-} else { Write-Host '4. in the Start menu' }
+  Write-Host '5. in the Start menu, and starts at sign-in (Settings page: "Start with Windows")'
+} else { Write-Host '5. in the Start menu' }
 if (-not $NoStart) { Start-Process (Join-Path $env:WINDIR 'System32\wscript.exe') "`"$vbs`""; Write-Host '   started. Open BladeTune from the Start menu; Ctrl+Alt+Shift+P opens the mode menu in a game.' }
 if (-not (Get-ScheduledTask -TaskPath '\BladeTune\' -TaskName 'Start Sensors' -ErrorAction SilentlyContinue)) {
   Write-Host 'Next: run setup\Setup-Sensors-Admin.ps1 once as admin. Without it there is no FPS recording and no autotune.' -ForegroundColor Yellow }

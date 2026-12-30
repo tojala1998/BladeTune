@@ -70,7 +70,7 @@ $PollSeconds    = 2     # one scan takes ~20 ms
 $ReleaseSeconds = 0     # switch back as soon as the last game/app is gone
 
 $config = try { Get-Content -LiteralPath (Join-Path $here 'config.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
-function Get-Watts([string]$level, [double]$fallback) { $w = $config.gpuWatts.$level -as [double]; if ($w -gt 0) { $w } else { $fallback } }
+function Get-Watts([string]$level) { $w = $config.gpuWatts.$level -as [double]; if ($w -gt 0) { $w } else { 0 } }   # 0 = not measured yet
 
 # Anything running from these folders counts as a game: every Steam library, the usual store folders, and "gameFolders" in config.json...
 $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
@@ -89,15 +89,15 @@ $IgnoreRoots = @($SteamCommon | ForEach-Object { "${_}wallpaper_engine\"; "${_}S
 # Adobe creative apps (program names without .exe). Acrobat is deliberately not here.
 $CreativeNames = '^(Photoshop|Adobe Premiere Pro|Adobe Media Encoder|Illustrator|Dreamweaver|AfterFX|InDesign|Adobe Audition|Animate|Adobe Character Animator|Lightroom|Adobe Substance 3D .*)$'
 
-# Benchmarks: one fixed mode for the whole run, so scores can be compared. Processor benchmarks get Boost, all others Full.
+# Benchmarks: one fixed mode for the whole run, so scores can be compared. Processor benchmarks get Boost if the list has that mode, all others Full.
 $CpuBenchmarks = '^(cinebench.*|geekbench.*|corona.*benchmark.*|y-cruncher.*)$'
 $Benchmarks    = '^(3dmark.*|pcmark.*|superposition.*|furmark.*|gravitymark.*|octanebench.*|vray-?benchmark.*|benchmark-launcher.*|.*kombustor.*|performancetest\d*)$'   # and everything in a "Unigine" folder
 
 # Heavy work: when does a part count as held back by its power limit, and when is it quiet again?
-$WorkCpuWatts    = if (($config.workCpuWatts -as [double]) -gt 0) { [double]$config.workCpuWatts } else { 46 }   # "workCpuWatts" in config.json. On the Blade 16 2023, Balanced holds the processor at about 47-56 W under load
+$WorkCpuWatts    = if (($config.workCpuWatts -as [double]) -gt 0) { [double]$config.workCpuWatts } else { [double]::MaxValue }   # "workCpuWatts" in config.json, just below what Balanced lets the processor use. Not measured = never held back
 $WorkGpuRoom     = 8     # graphics within this many watts of the limit nvidia-smi reports
 $WorkCpuQuiet    = $WorkCpuWatts    # the processor's work is done once it is below this for more than half of the time (on High, everyday use often jumps above it)
-$WorkGpuQuiet    = 90    # the same for the graphics
+$WorkGpuQuiet    = if ((Get-Watts 'medium') -gt 0) { [math]::Round((Get-Watts 'medium') * 0.7) } else { 60 }   # the same for the graphics (Balanced gives about what medium gives)
 $WorkUpSeconds   = 120
 $WorkIgnore      = 'MsMpEng', 'MpDefenderCoreService', 'NisSrv'    # Windows Defender: a scan in the background needs no extra power
 $WorkDownSeconds = 120
@@ -154,6 +154,18 @@ Add-Type -Namespace BladeTuneWatcher -Name Shell -MemberDefinition @'
 [DllImport("user32.dll")] static extern bool IsWindowVisible(System.IntPtr w);
 public static bool Shown(string title) { System.IntPtr w = FindWindowW(null, title); return w != System.IntPtr.Zero && IsWindowVisible(w); }
 [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(System.IntPtr w, out int pid);
+// Every program with a real window: visible, and minimized or at least 200x100. Windows puts tiny visible helper windows into programs
+// ("UAC Input Indicator"), and Process.MainWindowHandle takes those for the program's own window, also long after that one is closed.
+delegate bool WinProc(System.IntPtr w, System.IntPtr l);
+[StructLayout(LayoutKind.Sequential)] struct WinRect { public int L, T, R, B; }
+[DllImport("user32.dll")] static extern bool EnumWindows(WinProc p, System.IntPtr l);
+[DllImport("user32.dll")] static extern bool IsIconic(System.IntPtr w);
+[DllImport("user32.dll")] static extern bool GetWindowRect(System.IntPtr w, out WinRect r);
+public static System.Collections.Generic.HashSet<int> WithWindow() {
+  var s = new System.Collections.Generic.HashSet<int>();
+  EnumWindows(delegate(System.IntPtr w, System.IntPtr l) { WinRect r; int id;
+    if (IsWindowVisible(w) && (IsIconic(w) || GetWindowRect(w, out r) && r.R - r.L >= 200 && r.B - r.T >= 100)) { GetWindowThreadProcessId(w, out id); s.Add(id); } return true; }, System.IntPtr.Zero);
+  return s; }
 public static string ForegroundPath() { int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid == 0 ? null : ImagePath(pid); }
 public static string ImagePath(int pid) {
   System.IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
@@ -241,8 +253,8 @@ function Get-GameProfile([string]$trigger) {
     if ($name -and $l.Games.ContainsKey($name)) { $p = $l.Modes[$l.Games[$name]].Clone(); $p.Name = $name; $p.Mode = $l.Games[$name]; return $p }
   }
   if ($trigger -like 'benchmark: *') {
-    $m = if ($exe -match $CpuBenchmarks) { 'Boost' } else { 'Full' }
-    $p = if ($l.Modes.ContainsKey($m)) { $l.Modes[$m].Clone() } else { @{ Kind = 'custom'; Cpu = $(if ($m -eq 'Boost') { 'boost' } else { 'high' }); Gpu = 'high'; Fans = 'max' } }
+    $m = if ($exe -match $CpuBenchmarks -and $l.Modes.ContainsKey('Boost')) { 'Boost' } else { 'Full' }
+    $p = if ($l.Modes.ContainsKey($m)) { $l.Modes[$m].Clone() } else { @{ Kind = 'custom'; Cpu = 'high'; Gpu = 'high'; Fans = 'max' } }
     $p.Name = Get-GameKey $trigger; $p.Mode = $m; return $p
   }
   return $null
@@ -366,8 +378,8 @@ function Set-ProfileLevels {
 function Set-PerfMode([string]$mode) {
   $out = Invoke-Bh set perf $mode 2>&1 | Out-String
   Write-Log ("set perf {0}: {1}" -f $mode, ($out -replace '[^\x20-\x7e]','' -replace '\s+',' ').Trim())
-  # after "set perf custom" the laptop reports GPU High but caps the GPU at 110 W
-  # (tested: 110 W -> 145 W after setting the levels again), so the levels always follow the switch.
+  # after "set perf custom" the laptop can report GPU High but still hold the GPU at its Low limit
+  # (seen on a Blade 16 with an RTX 4090), so the levels always follow the switch.
   if ($mode -eq 'custom' -and $script:gameProfile) { Set-ProfileLevels }
 }
 
@@ -385,7 +397,7 @@ function Show-Toast([string]$title, [string]$text) {
 }
 
 # The real state, not what the switch command claimed. Returns a list of problems (empty = all good).
-#   Custom + GPU High or Medium -> the enforced GPU limit must be within 5 W of "gpuWatts" in config.json
+#   Custom + GPU High or Medium -> the enforced GPU limit must be within 5 W of "gpuWatts" in config.json (not checked until that is measured)
 #   Custom + a profile set by this script -> CPU level, GPU level and fans as the profile says
 function Test-PerfState([string]$want) {
   $st = Invoke-Bh status 2>&1 | Out-String
@@ -397,8 +409,8 @@ function Test-PerfState([string]$want) {
   $p = @()
   if ($mode -ne $want) { $p += "mode is $mode, not $want" }
   if ($want -eq 'Custom') {
-    $need = switch ($gpu) { 'High' { (Get-Watts 'high' 145) - 5 } 'Medium' { (Get-Watts 'medium' 130) - 5 } default { 0 } }
-    if (-not (Test-OnAC)) { $need = 0 }   # on battery the laptop itself holds the GPU at about 45 W
+    $need = switch ($gpu) { 'High' { [math]::Max(0, (Get-Watts 'high') - 5) } 'Medium' { [math]::Max(0, (Get-Watts 'medium') - 5) } default { 0 } }
+    if (-not (Test-OnAC)) { $need = 0 }   # on battery the laptop itself holds the GPU much lower
     if ($need -and $lim -and $lim -lt $need) { $p += "GPU $gpu but its power limit is only $lim W (should be ${need}+)" }
     if ($script:gameProfile) {
       if ($cpu -ne $script:gameProfile.Cpu) { $p += "CPU is $cpu, not $($script:gameProfile.Cpu)" }
@@ -525,10 +537,15 @@ function Update-GameRoots {
   if ($l.Count) { $script:GameRoots = $l; Write-Log ("game folders: " + ($l -join '  ')) } else { Write-Log 'game-folders.txt has no folders in it, keeping the ones in use' }
 }
 
+# A game that hangs while it closes stays in the process list without a window (Dark Souls II, 2026-12-29: over an hour, one core busy). So a
+# program without a window only counts for this long after its start or its last window, unless it is the one in front.
+$NoWindowSeconds = 60
+$script:winSeen = @{}
 function Find-Trigger {
   Update-GameRoots
   $fallback = $null   # a game-folder program without a window (prefer the one with a window, i.e. the game itself)
   $bench = -not (Test-Path $workOff)
+  $seenNow = @{}; $now = Get-Date; $front = $null; $open = [BladeTuneWatcher.Shell]::WithWindow()
   $found = @()        # with two games open: the one in front, else the one already in use, else the first
   foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
     $name = $p.ProcessName
@@ -545,11 +562,19 @@ function Find-Trigger {
     $known = Get-GameProfile $t; if ($known -and $known.Kind -eq 'ignore') { continue }
     $ended = $false; try { $ended = $p.HasExited } catch {}   # Windows can keep listing a crashed game that has already ended
     if ($ended) { continue }
-    $win = $false; try { $win = $p.MainWindowHandle -ne [IntPtr]::Zero } catch {}
-    if ($win) { $found += $t; continue }
+    $win = $open.Contains($p.Id)
+    $k = "$($p.Id) $name"
+    if ($win) { $seenNow[$k] = $now; $found += $t; continue }
+    $last = $script:winSeen[$k]; if (-not $last) { $last = $now; try { $last = $p.StartTime } catch {} }
+    $seenNow[$k] = $last
+    if ($t -notlike 'benchmark: *' -and ($now - $last).TotalSeconds -gt $NoWindowSeconds) {   # some benchmarks run in a terminal, without a window of their own
+      if ($null -eq $front) { $front = [string][BladeTuneWatcher.Shell]::ForegroundPath() }
+      if ($path -ne $front) { if ($script:active -eq $t -and $script:stuckTold -ne $k) { $script:stuckTold = $k; Write-Log "$name has no window but is still running: counts as closed" }; continue }
+    }
     $mine = $script:activeKey -and (Get-GameKey $t) -eq $script:activeKey   # of several, the game already in use
     if (-not $fallback -or ($mine -and (Get-GameKey $fallback) -ne $script:activeKey)) { $fallback = $t }
   }
+  $script:winSeen = $seenNow
   if ($found.Count -gt 1) {
     $front = [BladeTuneWatcher.Shell]::ForegroundPath()
     foreach ($t in $found) { if (($t -replace '^[^:]+: ', '') -eq $front) { return $t } }

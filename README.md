@@ -10,19 +10,36 @@ Gives every game on a Razer Blade its own performance mode, and works out the ri
 
 Synapse has one Custom setting for everything. BladeTune keeps a list with a mode per game: it sets the CPU level, GPU level and fans when a game starts, and goes back to Balanced when it closes. While you play it records temperatures, power and FPS, and turns a level down when the game doesn't need it or up when the game is held back.
 
-**Tested on one laptop:** a Razer Blade 16 (2023, RZ09-0483U) with an RTX 4090, Windows 11. Other Blades only work if [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools) supports them, and their power limits will differ. It changes power and fan settings through an unofficial tool, so use it at your own risk. Not affiliated with Razer.
+It changes power and fan settings through an unofficial tool, so use it at your own risk. Not affiliated with Razer.
+
+## Supported laptops
+
+BladeTune can control the laptops that [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools) v0.8.2 knows:
+
+| Laptop | Model number | State |
+|---|---|---|
+| Blade 16 (2023), any NVIDIA GPU | RZ09-0483 + any letter | Tested on one: RZ09-0483U, Core i9-13950HX, RTX 4090 |
+| Blade 14 (2023), any NVIDIA GPU | RZ09-0482 + any letter | Should work, not tested on a real one. It has an AMD processor, whose sensor names are handled but were only tried with made-up readings |
+
+The power limits differ per GPU, so the installer measures yours instead of assuming them. Other Blades need support in razer-laptop-tools first. If you try one that isn't marked as tested, please open an issue and say how it went.
+
+Your model number is on the bottom of the laptop, or run this in PowerShell:
+
+```powershell
+(Get-ItemProperty HKLM:\HARDWARE\DESCRIPTION\System\BIOS).SystemSKU
+```
 
 ## What it does
 
 - **A mode per game.** A new game brings up a small popup to pick one. Ctrl+Alt+Shift+P opens the same menu during a game. If a game reacts to those keys, let your keyboard program (in Synapse: Launch > Launch Program) start `app\BladeTune Menu.exe` instead: it opens the menu without sending the game a key.
-- **Autotune.** A game keeps its mode for its first hour of play, and only what is measured after that counts. A mode you pick yourself gets a new hour. After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. It doesn't add power for frames your screen can't show, and each screen has its own memory, so a TV and the laptop can end up on different modes. It aims for FPS first, then for the lowest mode that keeps it, and looks for that sooner when the processor runs at 95 °C or more. After about 45 minutes without a reason to change, the mode counts as settled, but autotune keeps watching. Time when other programs keep the processor or the NVIDIA chip busy doesn't count either. Games that run on the Intel graphics are judged by FPS and the processor only.
+- **Autotune.** A game keeps its mode for its first hour of play, and only what is measured after that counts. A mode you pick yourself gets a new hour. After enough real play (menus, videos, idle time and time with another window in front don't count) it tries a neighbouring mode, compares FPS and stutter, and keeps the better one. It doesn't add power for frames your screen can't show, and each screen has its own memory, so a TV and the laptop can end up on different modes. It aims for FPS first, then for the lowest mode that keeps it, and looks for that sooner when the processor runs at 95 °C or more (5 below the limit of these processors). After about 45 minutes without a reason to change, the mode counts as settled, but autotune keeps watching. Time when other programs keep the processor or the NVIDIA chip busy doesn't count either. Games that run on the processor's own graphics are judged by FPS and the processor only.
 - **A lock per game.** Lock a game on its mode (Now, Games or Autotune page, or the menu) and autotune leaves it alone. You can still pick another mode yourself, and the lock stays on that one.
-- **Boost.** When a game on Full is held back by the processor's power limit, autotune tries CPU boost. It stays only if FPS goes up by at least 5% and the processor stays under 95 °C. To rule it out, delete the `Boost` line in `app\game-profiles.txt`.
+- **Boost.** When a game on Full is held back by the processor's power limit, autotune tries CPU boost. It stays only if FPS goes up by at least 5% and the processor stays under 95 °C. To rule it out, delete the `Boost` line in `app\game-profiles.txt`. The installer switches it off by itself if your laptop doesn't have it.
 - **Room for other programs.** If something else is busy (a compile, an image model) and the game loses FPS over it, the game gets a higher CPU or GPU level until that's done, when more power can help. It's never saved as the game's mode, the other program isn't slowed down, and it's off on battery.
 - **Extra power for heavy work.** With no game running and the laptop on Balanced, a program that keeps the CPU or the GPU at its power limit for about 2 minutes (a compile, a render, an AI job) gets that part raised to High, with normal fans. It goes back after 2 quiet minutes. Windows Defender's scans don't count. Plugged in only, and a mode you picked yourself is left alone.
 - **Benchmarks.** Cinebench, 3DMark and other common ones run in one fixed mode, so scores can be compared: Boost for CPU benchmarks, Full for the rest. Pick another mode while one is open to use that instead. One switch in Settings turns this and the extra power for work off.
 - **Battery.** Unplugged, the laptop goes to Silent. Games still ask for their own mode and get what the battery can give.
-- **A popup when the mode changes.** A small message at the bottom right for a few seconds: what happened and the new mode, for example a game starting or closing, heavy work, a movie, or plugging in. You can turn it off in Settings.
+- **A popup when the mode changes.** A small message at the bottom right of your main monitor for a few seconds: what happened and the new mode, for example a game starting or closing, heavy work, a movie, or plugging in. You can turn it off in Settings.
 - **An overlay.** It comes back on the monitor it was on after a restart. Alt+B shows a slim strip with FPS, processor and graphics load and temperature, VRAM and RAM. On the Overlay page you choose what it shows, its order, size, place and rows, how see-through it is, and at which FPS and temperatures the colors change. In a game it uses the recorder's numbers, once a second. Without a game and plugged in it keeps HWiNFO running for the CPU temperature. A game in exclusive full screen covers it.
 - **Quiet mode.** Keeps everything on Silent with max fans off, games too: for an hour, until the next morning, until you power on again, or until you change it. Only the last one survives a PC restart.
 - **Sleep with the controller (off by default).** Hold a button combination on a PlayStation controller for 2.5 seconds and the laptop goes to sleep. On a DualSense Edge that can be both Fn buttons and both back buttons, which games don't use. Turn it on in Settings.
@@ -49,18 +66,18 @@ You can also use Balanced, Silent or `ignore` (not a game). The levels can be ch
 
 ## Install
 
-Needs Windows 11, an NVIDIA GPU and .NET Framework 4 (part of Windows).
+Needs a supported laptop (above), Windows 11, an NVIDIA GPU and .NET Framework 4 (part of Windows).
 
 1. Download this repository and put it where it can stay, for example `C:\Tools\BladeTune`.
 2. Get `bhelper.exe` from [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools/releases) (made and tested with v0.8.2) and put it in the `app` folder. Run `app\bhelper.exe status`: it should show your performance mode.
-   If it says a 2023 Blade 16 is not supported, the letter at the end of the model number is probably different from the one it knows. `setup\Patch-Bhelper.ps1` makes a copy with yours; read the top of that file first.
+   If it says your 2023 Blade 14 or 16 is not supported, the letter at the end of your model number is probably different from the one it knows (X for the Blade 14, T for the Blade 16). `setup\Patch-Bhelper.ps1` makes a copy with yours; read the top of that file first.
 3. In PowerShell, in the BladeTune folder:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File Install.ps1
    ```
 
-   This builds `BladeTune.exe` from the source and starts it. No admin rights needed.
+   This builds `BladeTune.exe` from the source, measures your laptop's power limits and starts it. No admin rights needed. Measuring takes about a minute and a half with the charger in and no games open: it tries each GPU level, then keeps the processor busy, so the fans spin up. Your mode is put back afterwards. `-NoMeasure` skips it, and `setup\Measure-Laptop.ps1` does it later.
 4. For FPS, temperatures and autotune, install the two sensor tools:
 
    ```powershell
@@ -75,9 +92,9 @@ Needs Windows 11, an NVIDIA GPU and .NET Framework 4 (part of Windows).
    ```powershell
    powershell -ExecutionPolicy Bypass -File setup\Setup-Sensors-Admin.ps1
    ```
-5. Optional, for longer battery life: `setup\Setup-Battery-Caps-Admin.ps1` (admin) limits CPU and GPU clocks on battery.
+5. Optional, for longer battery life: `setup\Setup-Battery-Caps-Admin.ps1` (admin) limits CPU and GPU clocks on battery (3000 and 1500 MHz; `-CpuMHz` and `-GpuMHz` change that).
 
-**Updating:** close your games, copy the new files over the old ones (your settings and recordings stay), and run `Install.ps1` again. It tells you if the sensor setup has to run again too. Game lists from before Boost don't have that mode: add `Boost = CPU boost, GPU high, fans max` under `[modes]` in `app\game-profiles.txt` if you want it.
+**Updating:** close your games, copy the new files over the old ones (your settings and recordings stay), and run `Install.ps1` again. It tells you if the sensor setup has to run again too. Versions before December 29, 2026 used the power limits of an RTX 4090 Blade 16 on every laptop, so those are measured again once. Game lists from before Boost don't have that mode: add `Boost = CPU boost, GPU high, fans max` under `[modes]` in `app\game-profiles.txt` if you want it.
 
 Synapse can stay installed. It sets a mode of its own when it closes, starts or opens its window, and BladeTune puts yours back. After a Synapse restart that takes about 20 to 30 seconds. A mode you pick in Synapse during a game is left alone until the game closes, but wait about a minute after Synapse starts before you pick one there.
 
@@ -95,12 +112,12 @@ Most are on the app's Settings page. `app\config.json` has the rest:
 
 | Name | What it is |
 |---|---|
-| `gpuWatts` | What your GPU may draw at each level, plugged in. Set these for your laptop: the checks and autotune use them. `nvidia-smi -q -d POWER` shows the current limit |
+| `gpuWatts` | What your GPU may draw at each level, plugged in. `setup\Measure-Laptop.ps1` fills these in, and the checks and autotune use them. While they are empty (`null`), whatever needs them is skipped |
 | `laptop`, `screens` | Filled in by the installer. Only used in Claude lookups |
 | `gameFolders` | Extra game folders for the first start. After that, use the Settings page |
 | `ignoreFolders` | Folders that never count as games |
-| `fixGraphicsChip` | If a game runs on the Intel graphics by mistake, set it to use the NVIDIA chip from the next start |
-| `workCpuWatts` | From how many watts the CPU counts as held back by Balanced's power limit. 46 fits the Blade 16 2023; for another laptop, use a few watts less than the CPU draws on Balanced during a long, heavy job |
+| `fixGraphicsChip` | If a game runs on the processor's own graphics by mistake, set it to use the NVIDIA chip from the next start |
+| `workCpuWatts` | From how many watts the CPU counts as held back by Balanced's power limit. Also measured. While it is empty, heavy work only raises the GPU |
 | `claude` | `auto`, or the full path to `claude.exe` |
 
 ## Undervolting or benchmarking

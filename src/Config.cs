@@ -10,9 +10,13 @@ static partial class GameMode {
     object v; return config.TryGetValue(name, out v) ? v : null;
   }
   static string Setting(string name, string fallback) { string s = Raw(name) as string; return string.IsNullOrEmpty(s) ? fallback : s.Trim(); }
-  // what the GPU may draw at each level ("gpuWatts" in config.json)
-  static double Watts(string level, double fallback) {
-    Dictionary<string, object> w = Raw("gpuWatts") as Dictionary<string, object>; object v; if (w == null || !w.TryGetValue(level, out v)) return fallback;
-    try { double d = Convert.ToDouble(v); return d > 0 ? d : fallback; } catch { return fallback; }
+  // what the GPU may draw at each level ("gpuWatts" in config.json, filled in by setup\Measure-Laptop.ps1). NaN = not measured: every
+  // comparison with it is false, so the rules that need it are skipped
+  static double Watts(string level) {
+    Dictionary<string, object> w = Raw("gpuWatts") as Dictionary<string, object>; object v; if (w == null || !w.TryGetValue(level, out v) || v == null) return double.NaN;
+    try { double d = Convert.ToDouble(v); return d > 0 ? d : double.NaN; } catch { return double.NaN; }
+  }
+  static string WattsText() {
+    double l = Watts("low"), m = Watts("medium"), h = Watts("high"); return double.IsNaN(l) || double.IsNaN(m) || double.IsNaN(h) ? "" : "low " + l + " W, medium " + m + " W, high " + h + " W";
   }
 }

@@ -11,7 +11,7 @@
 #   powershell -File Recorder.ps1 -Now -Seconds 600 -Label "cinebench stock"
 #
 # Each second:
-#   CPU  : utilisation, average / fastest-core / effective clock, package / cores / iGPU power (Intel RAPL),
+#   CPU  : utilisation, average / fastest-core / effective clock, package / cores / iGPU power (from Windows, else HWiNFO),
 #          "% Performance Limit" + flags, and from HWiNFO: package and hottest-core temperature, highest
 #          core VID and Vcore (the voltages an undervolt lowers), PL1/PL2, and which throttles are active
 #   GPU  : temperature, hot spot, memory junction, core voltage, clocks, power vs limit, utilisation, VRAM,
@@ -199,13 +199,15 @@ namespace BladeTuneRec { public static class Win {
 }
 '@
 
+# (HWiNFO names some of them differently on AMD: both names are here)
 # readings we want: name -> (type, label regex, sensor regex, how to combine)   types: 1 temp, 2 volt, 3 fan, 5 power, 6 clock, 8 other
 $hwWanted = [ordered]@{
-  cpu_pkg_temp   = @(1, '^CPU Package$',            '^CPU',  'first')
-  cpu_core_max   = @(1, '^Core Max$',               '^CPU',  'first')
-  cpu_vid_max    = @(2, '^[PE]-core \d+ VID$',                      '^CPU',  'max')
+  cpu_pkg_temp   = @(1, '^(CPU Package|CPU \(Tctl/Tdie\))$',            '^CPU',  'first')
+  cpu_core_max   = @(1, '^(Core Max|CPU CCD1 \(Tdie\))$',               '^CPU',  'first')
+  cpu_vid_max    = @(2, '^([PE]-core|Core) \d+ VID$',                      '^CPU',  'max')
   cpu_vcore      = @(2, '^(Vcore|VR VCC Voltage.*|IA Cores? Voltage.*|CPU Core Voltage.*)$', '.', 'first')
   cpu_eff_mhz    = @(6, '^Average Effective Clock$','^CPU',  'first')
+  cpu_pkg_w      = @(5, '^CPU Package Power$',      '^CPU',  'first')
   cpu_pl1        = @(5, '^PL1 Power Limit',         '^CPU',  'first')
   cpu_pl2        = @(5, '^PL2 Power Limit',         '^CPU',  'first')
   gpu_hotspot    = @(1, '^GPU Hot ?Spot Temperature$', 'GPU', 'first')
@@ -214,6 +216,7 @@ $hwWanted = [ordered]@{
   fans_rpm       = @(3, '.',                        '.',     'list')
 }
 $throttleRx = 'Thermal Throttling|PROCHOT|Power Limit Exceeded|Critical Temperature|Thermal Event'
+$pptRx = '^(CPU|APU) (PPT SLOW|STAPM) Limit$'   # AMD: how much of the lasting power limits is in use, in percent
 $script:hwMap = $null
 
 function Get-HwValues {
@@ -228,6 +231,7 @@ function Get-HwValues {
       if ($how -eq 'first' -and $m[$k].Count) { $m[$k] = @($m[$k][0]) }
     }
     $m.thr = @(for ($i = 0; $i -lt $all.Count; $i++) { $r = $all[$i]; if ($r.Label -match $throttleRx -and $r.Sensor -notmatch 'GPU') { $i } })
+    $m.ppt = @(for ($i = 0; $i -lt $all.Count; $i++) { $r = $all[$i]; if ($r.Type -in 7, 8 -and $r.Label -match $pptRx -and $r.Sensor -match '^CPU') { $i } })
     $script:hwMap = $m
   }
   foreach ($k in $hwWanted.Keys) {
@@ -239,6 +243,7 @@ function Get-HwValues {
     }
   }
   $out.cpu_throttle = (($script:hwMap.thr | Where-Object { $all[$_].Value -gt 0 } | ForEach-Object { $all[$_].Label -replace 'Thermal Throttling','thermal' -replace 'Power Limit Exceeded','power-limit' -replace '\s+','' } | Select-Object -Unique) -join '|')
+  if (@($script:hwMap.ppt | Where-Object { $all[$_].Value -ge 99 }).Count) { $out.cpu_throttle = (@($out.cpu_throttle, 'Package/PPTpower-limit') | Where-Object { $_ }) -join '|' }
   return $out
 }
 
@@ -283,24 +288,24 @@ function Show-Toast([string]$title, [string]$text) {
     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show((New-Object Windows.UI.Notifications.ToastNotification $x))
   } catch { Add-Content (Join-Path $root 'recorder-errors.log') ("{0:u} notification failed: {1}" -f (Get-Date), $_) }
 }
-# Windows and older games sometimes pick the Intel graphics while the NVIDIA chip sits idle. Checked once per session
-# ("fixGraphicsChip": false in config.json turns it off). If the game draws on Intel only, Windows is told to use the NVIDIA chip for that program from the next start (Settings > Display >
+# Windows and older games sometimes pick the processor's own graphics (Intel or AMD) while the NVIDIA chip sits idle. Checked once per session
+# ("fixGraphicsChip": false in config.json turns it off). If the game draws only there, Windows is told to use the NVIDIA chip for that program from the next start (Settings > Display >
 # Graphics shows the same choice). A choice that is already there is never changed.
 function Test-WrongGpu([string]$game) {
   if ($config.fixGraphicsChip -eq $false) { return }
   try {
-    $chip = @{}; foreach ($k in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\DirectX' -ErrorAction Stop) { $v = Get-ItemProperty $k.PSPath; if ($v.AdapterLuid -and $v.VendorId -in 32902, 4318) { $chip[('0x{0:x8}_0x{1:x8}' -f ([long]$v.AdapterLuid -shr 32), ([long]$v.AdapterLuid -band 0xFFFFFFFFL))] = [int]$v.VendorId } }
+    $chip = @{}; foreach ($k in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\DirectX' -ErrorAction Stop) { $v = Get-ItemProperty $k.PSPath; if ($v.AdapterLuid -and $v.VendorId -in 32902, 4098, 4318) { $chip[('0x{0:x8}_0x{1:x8}' -f ([long]$v.AdapterLuid -shr 32), ([long]$v.AdapterLuid -band 0xFFFFFFFFL))] = [int]$v.VendorId } }
     if (@($chip.Values | Select-Object -Unique).Count -lt 2) { return }                  # only one chip in use (discrete-only mode)
     $s = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -SampleInterval 2 -MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples
     foreach ($id in @($script:pm.mine.Keys | Where-Object { $script:pm.mine[$_] })) {
-      $intel = 0.0; $nv = 0.0; foreach ($c in $s) { if ($c.InstanceName -match "^pid_${id}_luid_(0x\w+?_0x\w+?)_") { if ($chip[$Matches[1]] -eq 32902) { $intel += $c.CookedValue } elseif ($chip[$Matches[1]] -eq 4318) { $nv += $c.CookedValue } } }
-      if ($intel -lt 60 -or $nv -ge 3) { continue }   # only when the Intel chip is really working hard: a light game (Jump King, 16%) runs fine there and saves battery
+      $own = 0.0; $nv = 0.0; foreach ($c in $s) { if ($c.InstanceName -match "^pid_${id}_luid_(0x\w+?_0x\w+?)_") { if ($chip[$Matches[1]] -in 32902, 4098) { $own += $c.CookedValue } elseif ($chip[$Matches[1]] -eq 4318) { $nv += $c.CookedValue } } }
+      if ($own -lt 60 -or $nv -ge 3) { continue }   # only when that chip is really working hard: a light game (Jump King, 16%) runs fine there and saves battery
       $path = [BladeTuneRec.Win]::Path([int]$id); if (-not $path) { continue }
       $key = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'; if (-not (Test-Path $key)) { [void](New-Item $key -Force) }
       $old = (Get-Item $key).GetValue($path); if ("$old" -match 'GpuPreference=[12]') { return }
       Set-ItemProperty $key -Name $path -Value ("$old" + 'GpuPreference=2;')
-      Add-Content (Join-Path $root 'recorder.log') ("{0:yyyy-MM-dd HH:mm:ss} {1} ran on the Intel graphics ({2:F0}%): set to use the NVIDIA chip from the next start ({3})" -f (Get-Date), $game, $intel, $path)
-      Show-Toast "BladeTune: $game is on the slow graphics chip" 'It started on the Intel graphics. Close it and start it again: from now on it uses the NVIDIA graphics.'; return
+      Add-Content (Join-Path $root 'recorder.log') ("{0:yyyy-MM-dd HH:mm:ss} {1} ran on the processor's own graphics ({2:F0}%): set to use the NVIDIA chip from the next start ({3})" -f (Get-Date), $game, $own, $path)
+      Show-Toast "BladeTune: $game is on the slow graphics chip" 'It started on the graphics inside the processor. Close it and start it again: from now on it uses the NVIDIA graphics.'; return
     }
   } catch { Add-Content (Join-Path $root 'recorder-errors.log') ("{0:u} graphics chip check failed: {1}" -f (Get-Date), $_) }
 }
@@ -478,7 +483,7 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
         elseif ($p -match 'processor information\(\d+,\d+\)\\actual frequency') { if ($c.CookedValue -gt $coreMax) { $coreMax = $c.CookedValue } }
         elseif ($p -match '% performance limit') { $v.limit = $c.CookedValue }
         elseif ($p -match 'performance limit flags') { $v.flags = $c.CookedValue }
-        elseif ($p -match 'rapl_package0_pkg\)\\power') { $v.pkg = $c.CookedValue / 1000 }
+        elseif ($p -match '_pkg\)\\power') { $v.pkg = $c.CookedValue / 1000 }
         elseif ($p -match 'rapl_package0_pp0\)\\power') { $v.pp0 = $c.CookedValue / 1000 }
         elseif ($p -match 'rapl_package0_pp1\)\\power') { $v.pp1 = $c.CookedValue / 1000 }
         elseif ($p -match 'high precision temperature') { $zones += ($c.CookedValue / 10 - 273.15) }
@@ -510,6 +515,7 @@ function Start-Session([string]$game, [string]$exe, [scriptblock]$keepGoing, [st
       $lt = (Get-Item -LiteralPath $liftFile -ErrorAction SilentlyContinue).LastWriteTimeUtc; if ($lt -ne $liftTime) { $liftTime = $lt; $modeDue = $n + 5 }
       if ($n % 60 -eq 0 -or $n -eq 8 -or ($modeDue -and ($n -eq $modeDue -or $n -eq $modeDue + 6))) { $mode = Get-RazerMode }
 
+      if ($null -eq $v.pkg -and $null -ne $hw.cpu_pkg_w) { $v.pkg = $hw.cpu_pkg_w }   # Windows gave no processor power, HWiNFO did
       $played = Get-PlayedAge $exe
       $w.WriteLine((Csv @(
         $now.ToString('yyyy-MM-dd HH:mm:ss'), $game, $label, ($mode + $(if ([BladeTuneRec.Power]::OnBattery()) { ' (battery)' })), (F $pmr.fps), (F $pmr.ftmax), $pmr.app,
