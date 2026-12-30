@@ -71,7 +71,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
         DispatcherTimer off = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; off.Tick += delegate { off.Stop(); for (int k = 0; k < 8; k++) UnregisterHotKey(src.Handle, 20 + k); }; off.Start(); };
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
       try { ShowStrip(Has("overlay-on"), true); } catch (Exception e) { Log(e); }
-      PadWatch(); StartLookups();
+      PadWatch(); NoteWatch(); StartLookups();
       Dispatcher.Run(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
     }
   }

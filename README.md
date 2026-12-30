@@ -96,7 +96,7 @@ Needs a supported laptop (above), Windows 11, an NVIDIA GPU and .NET Framework 4
 
 **Updating:** close your games, copy the new files over the old ones (your settings and recordings stay), and run `Install.ps1` again. It tells you if the sensor setup has to run again too. Versions before December 29, 2026 used the power limits of an RTX 4090 Blade 16 on every laptop, so those are measured again once. Game lists from before Boost don't have that mode: add `Boost = CPU boost, GPU high, fans max` under `[modes]` in `app\game-profiles.txt` if you want it.
 
-Synapse can stay installed. It sets a mode of its own when it closes, starts or opens its window, and BladeTune puts yours back. After a Synapse restart that takes about 20 to 30 seconds. A mode you pick in Synapse during a game is left alone until the game closes, but wait about a minute after Synapse starts before you pick one there.
+Synapse can stay installed. It sets a mode of its own when it closes, starts or opens its window, and BladeTune puts yours back. After a Synapse restart that takes about 20 to 30 seconds. A mode you pick in Synapse during a game is left alone until the game closes, but wait about a minute after Synapse starts before you pick one there. While the laptop's own screen is off, BladeTune also closes Synapse's "Screen Refresh Rate" message, which otherwise pops up whenever you plug in. An empty file named `synapse-note-off` in the `app` folder leaves that message alone.
 
 **Optional: the laptop screen at 60 Hz in quiet mode.** This needs a small extra program that Windows can't build by itself. With the Visual C++ Build Tools installed, run this in their command prompt, in the BladeTune folder:
 
