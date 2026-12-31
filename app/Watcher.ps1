@@ -736,10 +736,12 @@ function Step-Synapse {
 
 # Backup looks after this script started: is the laptop really in the mode it should be in? A game: its own mode. No game after
 # a new sign-in: Balanced, or Silent on battery. Quiet mode: Silent. Left alone: a mode picked in BladeTune, and everything once Synapse's window was open.
-$StartChecks = @(30, 60, 120)      # seconds
+# The same after the charger went in or out: Synapse then puts its own saved mode on, sometimes just after this script set the right one.
+$StartChecks = @(30, 60, 120); $PlugChecks = @(4, 10, 25)      # seconds
+function Start-PlugCheck($at) { $script:startedAt = $at; $script:startLeft = $PlugChecks; $script:startHand = $false; $script:plugCheck = $true }
 function Step-StartCheck([bool]$ac) {
   if (-not $script:startLeft.Count) { return }
-  if ($script:synWin) { $script:startHand = $true }
+  if ($script:synWin -and -not ($script:plugCheck -and $script:startLeft[0] -le 10 -and $script:synWin -le $script:startedAt)) { $script:startHand = $true }      # a window that was open before says little within seconds of plugging in
   if (((Get-Date) - $script:startedAt).TotalSeconds -lt $script:startLeft[0] -or $script:synBusy) { return }
   $at = $script:startLeft[0]; $script:startLeft = @($script:startLeft | Select-Object -Skip 1)
   if ($script:startHand -or (Test-Path $hold) -or $script:movieWas -or $script:workOn -or $script:workBlock) { return }
@@ -747,12 +749,12 @@ function Step-StartCheck([bool]$ac) {
   $want = if ($script:quietOn -or (-not $ac -and -not ($p -and (Test-BatteryGames)))) { 'Silent' } elseif ($p) { switch ($p.Kind) { 'custom' { 'Custom' } 'silent' { 'Silent' } default { 'Balanced' } } } else { 'Balanced' }
   if ($want -eq 'Custom' -and -not $script:gameProfile) { return }
   if (-not $p -and -not $script:quietOn) {
-    if (-not $script:newSignIn) { return }
+    if (-not $script:newSignIn -and (-not $script:plugCheck -or $script:active)) { return }      # a game that is not on the list keeps what it has
     if ((Test-Path $pickFile) -and (Get-Item $pickFile).LastWriteTime -gt $script:startedAt) { return }
   }
   $bad = Test-PerfState $want; $bad = @($bad | Where-Object { $_ -notmatch 'power limit' })
-  if (-not $bad.Count) { if ($want -ne 'Custom') { Use-Mode $want }; Write-Log "check after $at s: right ($script:lastState)"; return }
-  Write-Log "check after $at s: should be $want$(if ($p) { ' for the game' })"
+  if (-not $bad.Count) { if ($want -ne 'Custom') { Use-Mode $want }; Write-Log "check after $at s$(if ($script:plugCheck) { ' on the new power source' }): right ($script:lastState)"; return }
+  Write-Log "check after $at s$(if ($script:plugCheck) { ' on the new power source' }): should be $want$(if ($p) { ' for the game' })"
   if ($want -ne 'Custom' -and $script:lastState -match '^mode Custom') { Invoke-Bh set fan max disable 2>&1 | Out-Null }
   Confirm-PerfState $want
 }
@@ -991,7 +993,7 @@ $newName = $null; $newCount = 0   # a different game seen while a game runs (see
 $lastSeen = [datetime]::MinValue
 $usedLift = ''        # the extra levels in use (see Get-Lift)
 $sets = 0; $synSets = 0; $synWas = $null; $synRead = (Get-Date).AddSeconds(-25); $synUntil = [datetime]::MinValue; $synShown = [BladeTuneWatcher.Shell]::Shown($SynapseTitle)   # see Step-Synapse
-$newSignIn = Test-NewSignIn; if ($newSignIn) { $leftover = ''; $workLeft = $null }; $startedAt = Get-Date; $startLeft = $StartChecks; $startHand = $false; $synWin = $null; $workHand = $null; $synApp = Get-SynapseStart; $synGuard = $null; $synBusy = $false; $synPend = $null; $synPendAt = $null; $synLast = $null; $synFixes = 0; $synFrom = ''; $synTries = 0
+$newSignIn = Test-NewSignIn; if ($newSignIn) { $leftover = ''; $workLeft = $null }; $startedAt = Get-Date; $startLeft = $StartChecks; $startHand = $false; $plugCheck = $false; $synWin = $null; $workHand = $null; $synApp = Get-SynapseStart; $synGuard = $null; $synBusy = $false; $synPend = $null; $synPendAt = $null; $synLast = $null; $synFixes = 0; $synFrom = ''; $synTries = 0
 if (((Get-Date) - $synApp).TotalSeconds -lt $SynapseSettle) { Start-SynapseGuard }   # both start at sign-in
 $workOn = $null        # the extra levels for heavy work in use (see Step-Work)
 $workBlock = $false    # a mode was picked by hand during heavy work
@@ -1010,10 +1012,12 @@ while ($true) {
     Step-Quiet
     $onAC = Test-OnAC
     if ($onAC -ne $lastOnAC) {
+      $plugAt = Get-Date
       # at start: battery setup if on battery, otherwise only leave Silent/battery mode; afterwards: every plug/unplug
       $first = if ($null -eq $lastOnAC -and $newSignIn -and -not $quietOn -and -not (Test-Path $hold) -and ($onAC -or (Test-BatteryGames))) { Find-Trigger }
       if ($first -and (Get-GameProfile $first)) { Write-Log "signed in: a game already runs, so it gets its own mode"; if ($onAC) { Set-CpuCap $false } }
       elseif ($null -eq $lastOnAC -and $onAC) { Set-StartMode } else { Set-PowerSourceMode $onAC }
+      if ($null -ne $lastOnAC) { Start-PlugCheck $plugAt }
       $lastOnAC = $onAC
     }
     $trigger = Find-Trigger
@@ -1092,7 +1096,7 @@ while ($true) {
       $active = $null; $activeKey = $null; $asked = @(); $owned = $false; $gameProfile = $null; $usedLift = ''
       Remove-Item $stateFile, $gameFile, $applyFlag, $liftFile -ErrorAction SilentlyContinue
     }
-    elseif (-not $active -and $onAC -and -not $synBusy -and -not (Test-Path $hold) -and -not $quietOn) { Step-Movie; if (-not $movieWas) { Step-Work } }
+    elseif (-not $active -and $onAC -and -not $synBusy -and -not (Test-Path $hold) -and -not $quietOn -and -not ($plugCheck -and $startLeft.Count -gt 1)) { Step-Movie; if (-not $movieWas) { Step-Work } }
     if ($synSets -ne $sets) { Read-Synapse }
     try { Step-Popup $onAC } catch { Write-Log ('  (popup failed: ' + $_.Exception.Message + ')') }
     Step-StartCheck $onAC
