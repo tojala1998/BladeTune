@@ -21,10 +21,11 @@ static partial class GameMode {
   class Curve { public string Name; public List<Point>[] P = new List<Point>[4]; public Curve Copy(string name) { return new Curve { Name = name, P = Array.ConvertAll<List<Point>, List<Point>>(P, delegate(List<Point> x) { return new List<Point>(x); }) }; } }
   const int FanLow = Ec.Low, FanHigh = Ec.High; const string Draft = "Custom"; static readonly object fanFiles = new object();
   // The laptop's own curve, measured 2026-12-31 on the processor side: 2,200 RPM up to 71 degrees, 2,500 at 73, 2,700 at 78, 3,000 at 90 to 96 in Balanced; in Custom, the mode of games, 4,000 at 95.
-  // Light runs a little under it, Medium over it, Aggressive far over it.
-  // The graphics side starts earlier: that chip is hot at 80 where the processor is at 95.
-  static readonly string[] BuiltIn = { Both("Light", "45:2000 60:2000 72:2100 80:2500 90:2900 100:3800", "45:2000 55:2000 65:2500 75:3400 85:4300"), Both("Medium", "45:2300 55:2600 65:3000 75:3700 85:4700 90:5000", "45:2300 55:2800 65:3600 73:4400 80:5000"), Both("Aggressive", "45:3200 55:3700 63:4200 70:4700 76:5000 90:5000", "42:3200 50:3700 58:4300 66:5000 80:5000") };
-  static string Both(string name, string cpu, string gpu) { return name + " = " + cpu + " | " + cpu + " | " + gpu + " | " + gpu; }
+  // The ready-made curves are that shape, as if the laptop were hotter than it is, so always above it: the processor side by 10, 20 and 30 degrees, the graphics side by 5, 10 and 15, because that
+  // chip idles close to where its line starts to climb. They start from the faster of its two curves (the one of games), carried on to 5,000 RPM. Fan 2 runs 100 RPM less, as the laptop does it.
+  static readonly string[] BuiltIn = { Both("Medium", "47:2400 52:2600 68:3000 85:4000 100:4900", "45:2400 55:2700 70:3900 82:4600 89:5000"), Both("High", "42:2600 58:3000 75:4000 92:5000", "40:2400 50:2700 65:3900 77:4600 84:5000"), Both("Aggressive", "48:3000 65:4000 82:5000", "45:2700 60:3900 72:4600 79:5000") };
+  static string Less(string line) { return Regex.Replace(line, @":(\d+)", delegate(Match m) { return ":" + (int.Parse(m.Groups[1].Value) - 100); }); }
+  static string Both(string name, string cpu, string gpu) { return name + " = " + cpu + " | " + Less(cpu) + " | " + gpu + " | " + Less(gpu); }
   const int GpuTop = 90;      // where the graphics graphs end
   static bool IsBuiltIn(string name) { return Array.Exists(BuiltIn, delegate(string s) { return Same(s.Substring(0, s.IndexOf(" =")), name); }); }
   static int Rpm100(double v) { return (int)Math.Round(Math.Max(FanLow, Math.Min(FanHigh, v)) / 100) * 100; }
@@ -33,6 +34,7 @@ static partial class GameMode {
     FanPick p = new FanPick { Battery = battery }; string s, file = battery && Has("fans-battery.txt") ? "fans-battery.txt" : "fans.txt"; lock (fanFiles) s = Has(file) ? ReadOr(F(file), "") : "";
     foreach (string line in s.Split('\n')) { Match m = Regex.Match(line, @"^\s*(\w+)\s*=\s*(.*?)\s*$"); if (!m.Success) continue; string k = m.Groups[1].Value.ToLower(), v = m.Groups[2].Value; int n;
       if (k == "use" && Array.IndexOf(new string[] { "system", "curve", "custom", "max" }, v.ToLower()) >= 0) p.Use = v.ToLower(); else if (k == "curve" && v != "") p.Curve = v; else if ((k == "fan1" || k == "fan2") && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out n)) { if (k == "fan1") p.One = Rpm100(n); else p.Two = Rpm100(n); } }
+    if (Same(p.Curve, "Light") && FindCurve("Light") == null) p.Curve = "Medium";      // Light came with the first versions
     return p;
   }
   static void SavePick(FanPick p) { lock (fanFiles) File.WriteAllText(F(p.Battery ? "fans-battery.txt" : "fans.txt"), "use = " + p.Use + "\r\ncurve = " + p.Curve + "\r\nfan1 = " + p.One + "\r\nfan2 = " + p.Two + "\r\n", new UTF8Encoding(false)); fanPicked = true; fanKick.Set(); }
@@ -209,7 +211,7 @@ static partial class GameMode {
     Action<string> use = delegate(string name) { Curve x = FindCurve(name); if (x == null) return; pick.Curve = x.Name; SavePick(pick); cur = x; draw(); list(); };
     list = delegate { names.Children.Clear(); List<Curve> all = Curves(); bool draft = false; foreach (Curve k0 in all) { Curve k = k0; draft |= Same(k.Name, Draft); Button b = Btn(k.Name, delegate { use(k.Name); }); chip(b, Same(k.Name, cur.Name)); names.Children.Add(b); }
       if (!draft) { Button b = Btn(Draft, delegate { SaveCurve(cur.Copy(Draft)); use(Draft); }); chip(b, false); names.Children.Add(b); }
-      bool built = IsBuiltIn(cur.Name), mine = !built && !Same(cur.Name, Draft); drop.Visibility = mine ? Visibility.Visible : Visibility.Collapsed; note.Text = "Each fan runs at whichever side asks for more. " + (built ? "Drag a point to make your own version." : mine ? "Changes to \"" + cur.Name + "\" are kept right away." : "Give it a name to add it to the list."); };
+      bool built = IsBuiltIn(cur.Name), mine = !built && !Same(cur.Name, Draft); drop.Visibility = mine ? Visibility.Visible : Visibility.Collapsed; note.Text = "Each fan runs at whichever side asks for more. " + (built ? cur.Name + " is the laptop's own curve, started " + (Same(cur.Name, "Medium") ? 10 : Same(cur.Name, "High") ? 20 : 30) + "\u00B0 earlier for the processor and half that for graphics. Drag a point to make your own version." : mine ? "Changes to \"" + cur.Name + "\" are kept right away." : "Give it a name to add it to the list."); };
     for (int i = 0; i < 4; i++) { CurveBox x = boxes[i] = new CurveBox(i); 
       x.Began = delegate { if (!IsBuiltIn(cur.Name)) return; try { KeepDraft(battery); } catch (Exception e) { Log(e); } cur = cur.Copy(Draft); foreach (CurveBox y in boxes) y.C = cur; };      // a built-in curve stays as it is: dragging starts a new "Custom"
       x.Done = delegate { try { SaveCurve(cur); bool other = !Same(pick.Curve, cur.Name); pick.Curve = cur.Name; if (other) SavePick(pick); draw(); list(); } catch (Exception e) { Log(e); failed(e.Message); } }; }
