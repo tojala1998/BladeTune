@@ -53,6 +53,9 @@ if ($LASTEXITCODE) { throw 'The build failed.' }
 Get-Process BladeTune -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force
 Get-Scripts | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }   # the old ones would keep the new ones from starting
 Start-Sleep -Milliseconds 500
+# if the old one ran the fans, it gives them back to the laptop's own curve first
+$held = Join-Path $app 'fans-held'
+if (Test-Path -LiteralPath $held) { $p = Start-Process -FilePath $exe -ArgumentList '-fans-back' -PassThru; if (-not $p.WaitForExit(8000)) { $p.Kill(); [void]$p.WaitForExit(2000) }; if (Test-Path -LiteralPath $held) { Write-Host 'The fans could not be given back to the laptop. Pick another performance mode in Synapse to do that.' -ForegroundColor Yellow } }
 Move-Item -LiteralPath $new $exe -Force
 & "$fw\csc.exe" /nologo /target:winexe /optimize "/win32icon:$src\BladeTune.ico" "/out:$(Join-Path $app 'BladeTune Menu.exe')" "$src\menu\BladeTuneMenu.cs"
 if ($LASTEXITCODE) { throw 'Building BladeTune Menu.exe failed.' }

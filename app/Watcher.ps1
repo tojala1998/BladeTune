@@ -184,6 +184,7 @@ function Write-Log([string]$msg) {
 
 # One program at a time talks to the laptop: watcher, recorder and app share this lock (two at once gave "Device error").
 $bhLock = New-Object System.Threading.Mutex($false, 'Local\BladeTuneDevice')
+$fansHeld = Join-Path $here 'fans-held'   # exists while BladeTune runs the fans
 $script:noteMode = ''; $script:noteCpu = ''; $script:noteGpu = ''; $script:noteFan = ''
 function Add-SetNote([string]$what, [string]$to) {
   $to = (Get-Culture).TextInfo.ToTitleCase($to.ToLower())
@@ -195,11 +196,30 @@ function Get-SetNote {
   if ($script:noteCpu -and $script:noteGpu -and $script:noteFan) { return "Custom/$($script:noteCpu)/$($script:noteGpu)/$($script:noteFan)" }; return $null
 }
 function Use-Mode([string]$mode) { if ($mode -and $mode -ne 'Custom') { Add-SetNote 'perf' $mode } else { $script:noteMode = '' }; $script:synSets = -1 }   # this mode counts from now on, although nothing had to be set
+# The fans back to the laptop's own curve (see Fans.cs). Call it with $bhLock in hand.
+function Restore-Fans {
+  try { $p = Start-Process -FilePath (Join-Path $here 'BladeTune.exe') -ArgumentList '-fans-back' -PassThru -ErrorAction Stop; $null = $p.Handle; if (-not $p.WaitForExit(6000)) { $p.Kill(); [void]$p.WaitForExit(2000); return $false }; return $p.ExitCode -eq 0 } catch { return $false }
+}
+# BladeTune renews fans-held every few seconds. Not renewed for 45 s at two looks 10 s apart = it was closed the hard way or hangs, so nobody runs the fans any more.
+$script:fansNext = [datetime]::MinValue; $script:fansOld = 0
+function Step-Fans {
+  if ((Get-Date) -lt $script:fansNext) { return }; $script:fansNext = (Get-Date).AddSeconds(10)
+  $f = Get-Item -LiteralPath $fansHeld -ErrorAction SilentlyContinue
+  if (-not $f -or ((Get-Date).ToUniversalTime() - $f.LastWriteTimeUtc).TotalSeconds -lt 45) { $script:fansOld = 0; return }
+  if (++$script:fansOld -lt 2) { return }; $script:fansOld = 0
+  $own = $false
+  try {
+    try { $own = $bhLock.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $own = $true }
+    if ($own) { $ok = Restore-Fans; Write-Log "BladeTune no longer runs the fans: $(if ($ok) { 'back on the laptop''s own curve' } else { 'could not give them back, trying again' })" }
+  } finally { if ($own) { $bhLock.ReleaseMutex() } }
+}
 function Invoke-Bh {
   if ("$($args[0])" -eq 'set') { $script:sets++; Add-SetNote "$($args[1])" "$($args[-1])" }   # see Step-Synapse
   $own = $false
   try {
     try { $own = $bhLock.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $own = $true }
+    # while BladeTune's Fans page has the fans in hand, bhelper refuses to set the levels: give them back first, BladeTune takes them again a few seconds later
+    if ($own -and "$($args[0])" -eq 'set' -and "$($args[1])" -in 'cpu', 'gpu', 'fan' -and (Test-Path -LiteralPath $fansHeld)) { $null = Restore-Fans }
     & $bhelper @args 2>&1
   } finally { if ($own) { $bhLock.ReleaseMutex() } }
 }
@@ -985,6 +1005,7 @@ $recNext = (Get-Date).AddSeconds(90); $recMiss = 0; $recTries = @(); $recGaveUp 
 
 while ($true) {
   try {
+    Step-Fans
     if (Test-Path $pause) { Start-Sleep -Seconds $PollSeconds; continue }
     Step-Quiet
     $onAC = Test-OnAC

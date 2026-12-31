@@ -4,6 +4,8 @@
 $app = Join-Path $PSScriptRoot 'app'
 Get-Process BladeTune -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $app 'BladeTune.exe') | Stop-Process -Force
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -and ($_.CommandLine.Contains("-File `"$app\Watcher.ps1`"") -or $_.CommandLine.Contains("-File `"$app\Recorder.ps1`"")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+# if BladeTune ran the fans, give them back to the laptop's own curve
+if (Test-Path -LiteralPath "$app\fans-held") { $p = Start-Process -FilePath "$app\BladeTune.exe" -ArgumentList '-fans-back' -PassThru; if (-not $p.WaitForExit(8000) -or (Test-Path -LiteralPath "$app\fans-held")) { Write-Host 'The fans could not be given back to the laptop. Pick another performance mode in Synapse to do that.' -ForegroundColor Yellow } }
 # in case a game was running: stop HWiNFO and PresentMon, and put the battery CPU cap back that was lifted for the game
 if ((Test-Path -LiteralPath "$app\active.txt") -and (Get-ScheduledTask -TaskPath '\BladeTune\' -TaskName 'Stop Sensors' -ErrorAction SilentlyContinue)) { Start-ScheduledTask -TaskPath '\BladeTune\' -TaskName 'Stop Sensors' }
 $cap = "$app\cpu-cap-lifted.txt"

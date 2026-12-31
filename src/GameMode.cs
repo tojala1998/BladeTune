@@ -48,6 +48,7 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
       else if (a[i] == "-quiet") quiet = i + 1 < a.Length && !a[i + 1].StartsWith("-") ? a[++i] : ""; else if (a[i] == "-open") openNow = true; else if (a[i] == "-welcome") openNow = again = true; else if (a[i] == "-page") page = a[++i]; else if (a[i] == "-menu") menu = true; else if (a[i] == "-perf") perfDir = a[++i];                                  // tests
       else if (a[i] == "-rate" && i + 1 < a.Length) rate = a[++i]; else if (a[i] == "-steam") steamDir = a[++i]; else if (a[i] == "-claude") claudeExe = a[++i];
     }
+    if (Array.IndexOf(a, "-fans-back") >= 0) { try { return FansBack() ? 0 : 1; } catch (Exception e) { Log(e); return 1; } }   // used by the switcher, which holds the device lock meanwhile
     if (Array.IndexOf(a, "-overlay") >= 0 && shot != null) return StripPicture(); int said = Array.IndexOf(a, "-said"); if (said >= 0 && said + 3 < a.Length) return SaidMain(a[said + 1], a[said + 2], a[said + 3]); if (rate != null) return SaidMain("Screen Refresh Rate", rate, ""); if (quiet != null) return QuietMain(quiet);
     if (live != null) { using (Mutex one = new Mutex(false, @"Local\BladeTuneTune")) { bool ok = false; try { ok = one.WaitOne(0); } catch (AbandonedMutexException) { ok = true; } if (!ok) return 0; try { Live(live, game); } catch (Exception e) { Log(e); } finally { one.ReleaseMutex(); } } return 0; }
     if (learn != null) { try { byte[] o = new UTF8Encoding(false).GetBytes(Learn(learn, game)); using (Stream s = Console.OpenStandardOutput()) s.Write(o, 0, o.Length); return 0; } catch (Exception e) { Log(e); return 1; } }
@@ -72,8 +73,8 @@ static partial class GameMode {   // the other part is GameLearn.cs (learning fr
         DispatcherTimer off = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; off.Tick += delegate { off.Stop(); for (int k = 0; k < 8; k++) UnregisterHotKey(src.Handle, 20 + k); }; off.Start(); };
       try { Window warm = Build("warm", "", false); warm.Title = "warm"; warm.Opacity = 0; warm.Show(); warm.Close(); } catch { }   // so the first real press is quick too
       try { ShowStrip(Has("overlay-on"), true); } catch (Exception e) { Log(e); }
-      PadWatch(); NoteWatch(); ScreenWatch(); StartLookups();
-      Dispatcher.Run(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
+      PadWatch(); NoteWatch(); ScreenWatch(); FanWatch(); StartLookups();
+      Dispatcher.Run(); FanEnd(); try { KeepSensors(false, double.NaN); } catch (Exception e) { Log(e); } return 0;
     }
   }
 

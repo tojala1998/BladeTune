@@ -42,6 +42,7 @@ Your model number is on the bottom of the laptop, or run this in PowerShell:
 - **Battery.** Unplugged, the laptop goes to Silent. Games still ask for their own mode and get what the battery can give.
 - **A popup when the mode changes.** A small message at the bottom right of your main monitor for a few seconds: what happened and the new mode, for example a game starting or closing, heavy work, a movie, or plugging in. You can turn it off in Settings.
 - **An overlay.** It comes back on the monitor it was on after a restart. Alt+B shows a slim strip with FPS, processor and graphics load and temperature, VRAM and RAM. On the Overlay page you choose what it shows, its order, size, place and rows, how see-through it is, and at which FPS and temperatures the colors change. In a game it uses the recorder's numbers, once a second. Without a game and plugged in it keeps HWiNFO running for the CPU temperature. A game in exclusive full screen covers it.
+- **Fans.** Four choices on the Fans page: the laptop's own curve (standard, and then BladeTune sends the fans nothing), a custom curve, a fixed speed for each fan, or both at full speed. The curve is a graph of temperature to speed with a line for each fan. Drag the points and save it under your own name next to Light, Medium and Aggressive. Temperatures are averaged, so a short spike doesn't make the fans jump, and when the laptop gets hot both go to full speed whatever you picked. Quiet mode uses the laptop's own curve. In Custom modes the 2023 Blade 16 keeps fans set this way at 3,800 RPM or more. Made on a 2023 Blade 16, untested on the Blade 14.
 - **Quiet mode.** Keeps everything on Silent with max fans off, games too: for an hour, until the next morning, until you power on again, or until you change it. Only the last one survives a PC restart.
 - **Sleep with the controller (off by default).** Hold a button combination on a PlayStation controller for 2.5 seconds and the laptop goes to sleep. On a DualSense Edge that can be both Fn buttons and both back buttons, which games don't use. Turn it on in Settings.
 - **Movies.** Silent for as long as VLC has a video open, with no game running and plugged in. To turn it off, make an empty file named `movie-off` in the `app` folder.
@@ -157,6 +158,7 @@ A lookup goes to Claude, which searches the web. It sends the game's name and St
 BladeTune doesn't include these programs; you install them yourself.
 
 - [razer-laptop-tools](https://github.com/stvnksslr/razer-laptop-tools) by stvnksslr (MIT): `bhelper.exe`, which talks to the laptop
+- [razer-ctl](https://github.com/sqmagellan/razer-ctl) by sqmagellan and Tarek Dakhran (MIT): the fan commands in `src\Ec.cs` and what they do on this laptop come from its documentation
 - [PresentMon](https://github.com/GameTechDev/PresentMon) by Intel (MIT): frame times
 - [HWiNFO](https://www.hwinfo.com/): temperatures, voltages and power. The free version is for personal use
 

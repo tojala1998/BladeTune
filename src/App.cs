@@ -1,4 +1,4 @@
-// App.cs  -  part of BladeTune.exe: the main window (seven pages), its look, and the tray icon.
+// App.cs  -  part of BladeTune.exe: the main window (nine pages), its look, and the tray icon.
 //   BladeTune.exe          runs near the clock, waits for the shortcut, looks up new Steam games (see GameMode.cs)
 //   BladeTune.exe -open    opens the window (in the copy that is already running, if there is one)
 // The window only reads and writes the small files next to it; Watcher.ps1 (modes) and Recorder.ps1 (recordings) do the work.
@@ -14,7 +14,7 @@ static partial class GameMode {
   static Action<string> failed = delegate(string e) { MessageBox.Show(main, "That didn't work: " + e, Title); };
   static Window main; static string page = "Now"; static Action tick; static ContentControl body; static StackPanel nav; static WF.NotifyIcon tray; static ResourceDictionary look;
   static string startupDir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-  static readonly string[] Pages = { "Now", "Games", "Autotune", "Battery", "History", "Active time", "Overlay", "Settings" };
+  static readonly string[] Pages = { "Now", "Games", "Autotune", "Battery", "History", "Active time", "Fans", "Overlay", "Settings" };
   const string Green = "#44D62C", Text1 = "#EEF2F0", Text2 = "#C9D1CD", Text3 = "#A9B3AF", CardBg = "#161A18", Edge = "#39423E", Blue = "#6F9FC4", Amber = "#FFB020";
 
   // ---------------- small helpers ----------------
@@ -29,7 +29,7 @@ static partial class GameMode {
   // one program at a time talks to the laptop: the watcher and the recorder use the same lock
   static string Run(string exe, string args) {
     if (!exe.EndsWith("bhelper.exe", StringComparison.OrdinalIgnoreCase)) return RunNow(exe, args);
-    using (Mutex m = new Mutex(false, @"Local\BladeTuneDevice")) { bool own = false; try { try { own = m.WaitOne(5000); } catch (AbandonedMutexException) { own = true; } return RunNow(exe, args); } finally { if (own) m.ReleaseMutex(); } }
+    using (Mutex m = new Mutex(false, @"Local\BladeTuneDevice")) { bool own = false; try { try { own = m.WaitOne(5000); } catch (AbandonedMutexException) { own = true; } if (own && Regex.IsMatch(args, "^set (cpu|gpu|fan) ") && Has("fans-held")) FansBack(); return RunNow(exe, args); } finally { if (own) m.ReleaseMutex(); } }
   }
   static string RunNow(string exe, string args) {
     try { ProcessStartInfo i = new ProcessStartInfo(exe, args); i.UseShellExecute = false; i.CreateNoWindow = true; i.RedirectStandardOutput = true; i.StandardOutputEncoding = Encoding.UTF8;
@@ -160,17 +160,17 @@ static partial class GameMode {
     body = new ContentControl { Focusable = false }; d.Children.Add(body); w.Content = d;
     side_ = delegate { bool on = Has("hold"); hold.Content = on ? "Resume changes" : "Pause changes"; hold.Background = on ? B(Amber) : Brushes.Transparent; hold.Foreground = B(on ? "#0A0C0B" : Text1); string qt = QuietText(); quiet.Content = qt == null ? "Quiet mode" : "Quiet is on"; quiet.ToolTip = qt == null ? null : "On " + qt; quiet.Background = qt == null ? Brushes.Transparent : B(Blue); quiet.Foreground = B(qt == null ? Text1 : "#0A0C0B"); Reads r = reads; power.Text = OnAC ? "Plugged in" : "On battery" + (r == null ? "" : ", " + r.Pct + "%"); };
     DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; t.Tick += delegate { try { side_(); if (tick != null) tick(); } catch (Exception e) { Log(e); } }; t.Start();
-    w.Closed += delegate { t.Stop(); if (main == w) { main = null; tick = null; readerId++; reads = null; } };
-    w.StateChanged += delegate { if (w.WindowState == WindowState.Minimized) readerId++; else StartReader(); };
+    w.Closed += delegate { t.Stop(); if (main == w) { main = null; tick = null; readerId++; fanReader++; reads = null; } };
+    w.StateChanged += delegate { if (w.WindowState == WindowState.Minimized) { readerId++; fanReader++; } else { StartReader(); if (page == "Fans") ReadFans(); } };
     StartReader(); Go(page); side_(); if (shot != null) { w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -9000; w.ShowActivated = false; w.ShowInTaskbar = false; } w.Show(); if (shot == null) w.Activate();
   }
   static void Go(string at) {
-    page = at; tick = null; nav.Children.Clear();
-    string[] icons = { "M3,14 A7,7 0 1 1 17,14 M10,14 L13.5,9", "M3,4 h6 v5 h-6 z M11,4 h6 v5 h-6 z M3,11 h6 v5 h-6 z M11,11 h6 v5 h-6 z", "M3,16 v-4 h5 v-4 h5 v-4 h4", "M2,6 h13 v8 h-13 z M17.5,9 v2 M5,9 v2 M8,9 v2", "M3,16 v-7 M8,16 v-12 M13,16 v-5 M17,16 v-9", "M10,3 A7,7 0 1 1 9.99,3 M10,6 v4 l3,2", "M2,4 h16 v12 h-16 z M5,7 h7", "M3,6 h8 M15,6 h2 M13,4 v4 M3,14 h2 M9,14 h8 M7,12 v4" };
+    page = at; tick = null; fanReader++; nav.Children.Clear();
+    string[] icons = { "M3,14 A7,7 0 1 1 17,14 M10,14 L13.5,9", "M3,4 h6 v5 h-6 z M11,4 h6 v5 h-6 z M3,11 h6 v5 h-6 z M11,11 h6 v5 h-6 z", "M3,16 v-4 h5 v-4 h5 v-4 h4", "M2,6 h13 v8 h-13 z M17.5,9 v2 M5,9 v2 M8,9 v2", "M3,16 v-7 M8,16 v-12 M13,16 v-5 M17,16 v-9", "M10,3 A7,7 0 1 1 9.99,3 M10,6 v4 l3,2", "M10,8.5 A1.5,1.5 0 1 1 9.99,8.5 M10,8.5 C7,6 8,2 11,3 C13,4 12,7 10,8.5 M11.5,10 C14,7 18,8 17,11 C16,13 13,12 11.5,10 M10,11.5 C13,14 12,18 9,17 C7,16 8,13 10,11.5 M8.5,10 C6,13 2,12 3,9 C4,7 7,8 8.5,10", "M2,4 h16 v12 h-16 z M5,7 h7", "M3,6 h8 M15,6 h2 M13,4 v4 M3,14 h2 M9,14 h8 M7,12 v4" };
     for (int i = 0; i < Pages.Length; i++) { string p = Pages[i]; bool on = p == at; StackPanel s = new StackPanel { Orientation = Orientation.Horizontal };
       s.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(icons[i]), Stroke = B(on ? Green : Text3), StrokeThickness = 1.6, Width = 20, Height = 20, Margin = new Thickness(0, 0, 12, 0), StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, VerticalAlignment = VerticalAlignment.Center }); s.Children.Add(T(p, 14, on ? "#FFFFFF" : Text2, on));
       Button b = new Button { Content = s, Style = (Style)look["Nav"], Background = on ? B("#1F2522") : Brushes.Transparent }; System.Windows.Automation.AutomationProperties.SetName(b, p); b.Click += delegate { Go(p); }; nav.Children.Add(b); }
-    FrameworkElement e; try { e = at == "Games" ? GamesPage() : at == "Autotune" ? TunePage() : at == "Battery" ? BatteryPage() : at == "History" ? HistoryPage() : at == "Active time" ? PlayPage() : at == "Overlay" ? OverlayPage() : at == "Settings" ? SettingsPage() : NowPage(); } catch (Exception x) { Log(x); e = T("This page could not be shown: " + x.Message, 14, Text2); }
+    FrameworkElement e; try { e = at == "Games" ? GamesPage() : at == "Autotune" ? TunePage() : at == "Battery" ? BatteryPage() : at == "History" ? HistoryPage() : at == "Active time" ? PlayPage() : at == "Fans" ? FansPage() : at == "Overlay" ? OverlayPage() : at == "Settings" ? SettingsPage() : NowPage(); } catch (Exception x) { Log(x); e = T("This page could not be shown: " + x.Message, 14, Text2); }
     e.Margin = new Thickness(32, 26, 32, 30); if (at == "Games") body.Content = e; else body.Content = new ScrollViewer { Content = e, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }; if (tick != null) try { tick(); } catch (Exception x) { Log(x); }
   }
 
