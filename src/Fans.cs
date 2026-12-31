@@ -20,9 +20,10 @@ static partial class GameMode {
   class FanPick { public string Use = "system", Curve = "Medium"; public int One = 3000, Two = 3000; public bool Battery; }
   class Curve { public string Name; public List<Point>[] P = new List<Point>[4]; public Curve Copy(string name) { return new Curve { Name = name, P = Array.ConvertAll<List<Point>, List<Point>>(P, delegate(List<Point> x) { return new List<Point>(x); }) }; } }
   const int FanLow = Ec.Low, FanHigh = Ec.High; const string Draft = "Custom"; static readonly object fanFiles = new object();
-  // Next to the laptop's own curve (about 2,000 RPM below 62 degrees, 2,300 to 2,500 at 65 to 70, 4,100 to 4,600 in games, with the processor at 85 to 95): Light runs under it, Medium over it, Aggressive far over it.
+  // The laptop's own curve, measured 2026-12-31 on the processor side: 2,200 RPM up to 71 degrees, 2,500 at 73, 2,700 at 78, 3,000 at 90 to 96 in Balanced; in Custom, the mode of games, 4,000 at 95.
+  // Light runs a little under it, Medium over it, Aggressive far over it.
   // The graphics side starts earlier: that chip is hot at 80 where the processor is at 95.
-  static readonly string[] BuiltIn = { Both("Light", "45:2000 60:2000 70:2100 80:2900 88:3700 95:4300", "45:2000 55:2000 65:2500 75:3400 85:4300"), Both("Medium", "45:2300 55:2600 65:3000 75:3700 85:4700 90:5000", "45:2300 55:2800 65:3600 73:4400 80:5000"), Both("Aggressive", "45:3200 55:3700 63:4200 70:4700 76:5000 90:5000", "42:3200 50:3700 58:4300 66:5000 80:5000") };
+  static readonly string[] BuiltIn = { Both("Light", "45:2000 60:2000 72:2100 80:2500 90:2900 100:3800", "45:2000 55:2000 65:2500 75:3400 85:4300"), Both("Medium", "45:2300 55:2600 65:3000 75:3700 85:4700 90:5000", "45:2300 55:2800 65:3600 73:4400 80:5000"), Both("Aggressive", "45:3200 55:3700 63:4200 70:4700 76:5000 90:5000", "42:3200 50:3700 58:4300 66:5000 80:5000") };
   static string Both(string name, string cpu, string gpu) { return name + " = " + cpu + " | " + cpu + " | " + gpu + " | " + gpu; }
   const int GpuTop = 90;      // where the graphics graphs end
   static bool IsBuiltIn(string name) { return Array.Exists(BuiltIn, delegate(string s) { return Same(s.Substring(0, s.IndexOf(" =")), name); }); }
@@ -72,7 +73,7 @@ static partial class GameMode {
     public virtual bool Auto() { return Ec.Auto(); }
   }
   static FanPort port = new FanPort(); static readonly AutoResetEvent fanKick = new AutoResetEvent(false); static volatile string fanSay = ""; static volatile bool fanDark, fanStop, fanPicked; static volatile int[] fanGoal; static double fanPause;
-  const int HotCpu = 97, HotGpu = 87, WarmCpu = 90, WarmGpu = 83, WarmFans = 4100, CoolCpu = 85, CoolGpu = 72, CoolSeconds = 30, SettleSeconds = 5;
+  const int HotCpu = 97, HotGpu = 87, WarmCpu = 92, WarmGpu = 83, CoolCpu = 85, CoolGpu = 72, CoolSeconds = 30, SettleSeconds = 5;
   static double DieGuess(double load) { return load < 20 ? double.NaN : 65 + 30 * Math.Min(1, (load - 20) / 50); }      // 20 % busy = 65 degrees, 70 % and up = 95
   class FanRun {
     public double Cpu = double.NaN, Gpu = double.NaN, Avg = double.NaN; int hotReads, limit, zeros, seenGpu, blind, refused; public bool Hot; double coolSince = -1, changed = -1, notBefore = -1; string sig; int one, two;
@@ -95,7 +96,7 @@ static partial class GameMode {
       else { hotReads = 0; if (Hot) { if (Avg >= CoolCpu || t[1] >= CoolGpu) coolSince = -1; else if (coolSince < 0) coolSince = now; else if (now - coolSince >= CoolSeconds) { Hot = false; WatchLog("fans: cool again"); } } }
       fanCpu = Cpu = Follow(Cpu, Avg); fanGpu = Gpu = t[1] == 0 ? double.NaN : Follow(Gpu, t[1]);      // graphics asleep: the processor decides alone
       int a, b; if (Hot || pick.Use == "max") a = b = FanHigh; else if (curve != null) { a = Ask(curve, 0); b = Ask(curve, 1); } else { a = pick.One; b = pick.Two; }
-      bool warm = !Hot && (Cpu >= WarmCpu || Gpu >= WarmGpu) && Math.Min(a, b) < WarmFans; if (warm) { a = Math.Max(a, WarmFans); b = Math.Max(b, WarmFans); }      // what the laptop itself does when it is that warm
+      int least = Gpu >= WarmGpu || Cpu >= WarmCpu && s[0] == 4 ? 4000 : Cpu >= WarmCpu ? 3000 : 0; bool warm = !Hot && Math.Min(a, b) < least; if (warm) { a = Math.Max(a, least); b = Math.Max(b, least); }      // what the laptop itself does when it is that warm
       if (s[4] == 1) { sig = null; one = two = 0; GiveBack(); fanSay = "The game's mode has max fans, so those run."; return; }
       if (s[0] != 0 && s[0] != 4 && s[0] != 5) { sig = null; one = two = 0; GiveBack(); fanSay = "The laptop is in a battery mode of its own, so its own curve runs."; return; }
       // the mode was just changed by someone: wait until that is finished, the switcher sets several things in a row
@@ -120,26 +121,28 @@ static partial class GameMode {
     int[] r = null, t = null, s = null; WithDevice(1000, delegate { s = port.State(); t = port.Temps(); r = Ec.Rpms(); }); if (r == null || t == null || s == null || r[0] < 0 || r[1] < 0) return; double die = port.Die(), load = port.Load();
     File.AppendAllText(f.FullName, (f.Exists ? "" : "time,mode,by_hand,cpu_level,gpu_level,max_fans,fan1,fan2,near_cpu_c,gpu_c,cpu_c,cpu_load,ac,game\r\n") + string.Join(",", new string[] { DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), "" + s[0], "" + s[1], "" + s[2], "" + s[3], "" + s[4], "" + r[0], "" + r[1], "" + t[0], "" + t[1], double.IsNaN(die) ? "" : Math.Round(die).ToString(), Math.Round(load).ToString(), OnAC ? "1" : "0", Current().Replace(',', ' ') }) + "\r\n");
   }
-  // The laptop's own curve as far as it was seen here: the usual speed per 5 degrees while the fans held still. Lo to Hi is measured, the rest an estimate (NaN = nothing measured yet).
+  // The laptop's own curve as far as it was seen here: the usual speed per 5 degrees while the fans held still. Only near the temperatures in Seen it is measured, the rest is an estimate.
   // The log can't say which side drove the fans, so the processor side is read while the graphics chip was cool, and the graphics side while the processor was, or while the fans
-  // ran clearly faster than the processor alone explains.
-  class OwnCurve { public Curve C; public double[] Lo = { double.NaN, double.NaN }, Hi = { double.NaN, double.NaN }; }
+  // ran clearly faster than the processor alone explains. The laptop speeds up at once but slows down late, so while it cools the rows don't count until the fans slow down.
+  // It has two: one for Balanced and Silent, a faster one for Custom, the mode of games. This is the one for the mode of the last row.
+  class OwnCurve { public Curve C; public bool Games; public List<double>[] Seen = { new List<double>(), new List<double>() }; }      // Seen: the temperatures that were measured, per side
   static OwnCurve SystemCurve() {
-    List<double[]> all = new List<double[]>(), last = new List<double[]>(); DateTime before = DateTime.MinValue;
+    List<double[]> all = new List<double[]>(), last = new List<double[]>(); DateTime before = DateTime.MinValue; double was = double.NaN, roseC = double.NaN, roseG = double.NaN; int since = 9; bool games = false;
     if (Has("fan-log.csv")) try { foreach (string line in ReadShared(F("fan-log.csv")).Split('\n')) { string[] f = line.TrimEnd('\r').Split(','); DateTime t; if (f.Length < 14 || !DateTime.TryParseExact(f[0], "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) continue;
-        double f1 = Num(f[6]), f2 = Num(f[7]), cpu = Num(f[8]), gpu = Num(f[9]); if (f[10] != "") cpu = Math.Max(cpu, Num(f[10])); if ((t - before).TotalSeconds > 15) last.Clear(); before = t; if (f[2] != "0" || f[5] != "0") { last.Clear(); continue; }
-        double[] x = { cpu, gpu, f1, f2, Num(f[1]) }; last.Add(x); if (last.Count > 4) last.RemoveAt(0); if (last.Count < 4 || last.Exists(delegate(double[] o) { return Math.Abs(o[2] - f1) > 100 || Math.Abs(o[3] - f2) > 100 || Math.Abs(o[0] - cpu) > 15 || Math.Abs(o[1] - gpu) > 5 || o[4] != x[4]; })) continue;
-        double c = 0, g = 0; foreach (double[] o in last) { c += o[0] / 4; g += o[1] / 4; } all.Add(new double[] { c, g, f1, f2 }); } } catch (Exception e) { Log(e); }
-    OwnCurve r = new OwnCurve { C = new Curve { Name = "System" } }; Usual(r, 0, all.FindAll(delegate(double[] x) { return x[1] < 60; }));
-    List<Point> p = new List<Point>(r.C.P[0]); Usual(r, 1, all.FindAll(delegate(double[] x) { return x[1] > 0 && (x[0] < 66 || p.Count > 0 && x[0] >= r.Lo[0] - 2 && x[0] <= r.Hi[0] + 2 && x[2] > At(p, x[0]) + 150); }));
-    Point[][] guess = { new Point[] { new Point(60, 2200), new Point(70, 2500), new Point(90, 4100), new Point(95, 4300) }, new Point[] { new Point(50, 2200), new Point(60, 2500), new Point(75, 3800), new Point(87, 4500) } };
-    for (int k = 0; k < 4; k++) foreach (Point g in guess[k / 2]) { List<Point> q = r.C.P[k]; double v = g.Y - k % 2 * 100; if (q.Count == 0 || g.X > q[q.Count - 1].X + 3 && v >= q[q.Count - 1].Y) q.Add(new Point(g.X, v)); } return r;
+        double f1 = Num(f[6]), f2 = Num(f[7]), cpu = Num(f[8]), gpu = Num(f[9]); if (f[10] != "") cpu = Math.Max(cpu, Num(f[10])); if ((t - before).TotalSeconds > 15 || f[2] != "0" || f[5] != "0") { last.Clear(); was = roseC = roseG = double.NaN; } before = t; if (f[2] != "0" || f[5] != "0") continue;
+        double[] x = { cpu, gpu, f1, f2, Num(f[1]) }; games = x[4] == 4; last.Add(x); if (last.Count > 4) last.RemoveAt(0); double c = 0, g = 0; foreach (double[] o in last) { c += o[0] / last.Count; g += o[1] / last.Count; } if (f1 > was + 50) { roseC = c; roseG = g; since = 0; } else if (since < 4) { since++; roseC = Math.Max(roseC, c); roseG = Math.Max(roseG, g); } if (f1 < was - 50) { roseC = roseG = double.NaN; since = 9; } was = f1;
+        if (last.Count < 4 || last.Exists(delegate(double[] o) { return Math.Abs(o[2] - f1) > 100 || Math.Abs(o[3] - f2) > 100 || Math.Abs(o[0] - cpu) > 15 || Math.Abs(o[1] - gpu) > 5 || o[4] != x[4]; })) continue;
+        if (c < roseC - 3 && !(g >= roseG + 3)) continue; all.Add(new double[] { c, g, f1, f2, x[4] }); } } catch (Exception e) { Log(e); }
+    all.RemoveAll(delegate(double[] x) { return (x[4] == 4) != games; }); OwnCurve r = new OwnCurve { C = new Curve { Name = "System" }, Games = games }; Usual(r, 0, all.FindAll(delegate(double[] x) { return x[1] < 60; }));
+    List<Point> p = new List<Point>(r.C.P[0]); Usual(r, 1, all.FindAll(delegate(double[] x) { return x[1] > 0 && (x[0] < 66 || r.Seen[0].Exists(delegate(double q) { return Math.Abs(q - x[0]) <= 4; }) && x[2] > At(p, x[0]) + 150); }));
+    double[][] guess = games ? new double[][] { new double[] { 57, 2400, 62, 2600, 78, 3000, 95, 4000, 100, 4100 }, new double[] { 50, 2400, 60, 2700, 75, 3900, 87, 4600 } } : new double[][] { new double[] { 71, 2200, 73, 2500, 78, 2700, 90, 3000, 100, 3000 }, new double[] { 50, 2200, 60, 2500, 75, 3500, 87, 4100 } };
+    for (int k = 0; k < 4; k++) for (int n = 0; n < guess[k / 2].Length; n += 2) { Point g = new Point(guess[k / 2][n], guess[k / 2][n + 1]); List<Point> q = r.C.P[k]; double v = g.Y - k % 2 * 100; int at = q.FindIndex(delegate(Point m) { return m.X > g.X; }); if (at < 0) at = q.Count; if (r.Seen[k / 2].Exists(delegate(double m) { return Math.Abs(m - g.X) < 4; }) || at > 0 && q[at - 1].Y > v || at < q.Count && q[at].Y < v) continue; q.Insert(at, new Point(g.X, v)); } return r;
   }
   static void Usual(OwnCurve r, int side, List<double[]> rows) {
     List<Point> a = r.C.P[side * 2] = new List<Point>(), b = r.C.P[side * 2 + 1] = new List<Point>();
-    for (int c = 25; c <= 100; c += 5) { List<double[]> h = rows.FindAll(delegate(double[] x) { return x[side] >= c - 2.5 && x[side] < c + 2.5; }); if (h.Count < 5) continue; double at = 0; foreach (double[] x in h) at += x[side] / h.Count; Func<int, double> mid = delegate(int k) { List<double> v = h.ConvertAll<double>(delegate(double[] x) { return x[k]; }); v.Sort(); return v[v.Count / 2]; }; a.Add(new Point(at, mid(2))); b.Add(new Point(at, mid(3))); }
+    for (int c = 25; c <= 100; c += 5) { List<double[]> h = rows.FindAll(delegate(double[] x) { return x[side] >= c - 2.5 && x[side] < c + 2.5; }); if (h.Count < 3) continue; double at = 0; foreach (double[] x in h) at += x[side] / h.Count; Func<int, double> mid = delegate(int k) { List<double> v = h.ConvertAll<double>(delegate(double[] x) { return x[k]; }); v.Sort(); return v[v.Count / 2]; }; a.Add(new Point(at, mid(2))); b.Add(new Point(at, mid(3))); }
     foreach (List<Point> p in new List<Point>[] { a, b }) for (int i = p.Count - 2; i >= 0; i--) if (p[i].Y > p[i + 1].Y) p[i] = new Point(p[i].X, p[i + 1].Y);      // cooler is never faster: something else drove the fans there
-    if (a.Count > 0) { r.Lo[side] = a[0].X; r.Hi[side] = a[a.Count - 1].X; }
+    foreach (Point p in a) r.Seen[side].Add(p.X);
   }
   static void FanWatch() {
     try { ScreenPower(); } catch (Exception e) { Log(e); }
@@ -156,7 +159,7 @@ static partial class GameMode {
 
   // ---------------- a graph: one temperature to the speed of one fan, points to drag ----------------
   class CurveBox : FrameworkElement {
-    public Curve C; public readonly int K; public bool Stock; public double Lo, Hi, Now = double.NaN; public Action Began, Done; readonly double X0, X1; List<Point> from; Point down; bool moved; int pi = -1, li = 0; const double L = 46, R = 12, Tp = 10, Bt = 26;      // K: which of the curve's four lines
+    public Curve C; public readonly int K; public bool Stock; public List<double> Seen; public double Now = double.NaN; public Action Began, Done; readonly double X0, X1; List<Point> from; Point down; bool moved; int pi = -1, li = 0; const double L = 46, R = 20, Tp = 10, Bt = 26;      // K: which of the curve's four lines
     public CurveBox(int k) { K = k; X0 = k < 2 ? 40 : 30; X1 = k < 2 ? 100 : GpuTop; Height = 190; Focusable = true; Cursor = Cursors.Hand; FocusVisualStyle = null; }
     double W { get { return Math.Max(1, ActualWidth - L - R); } } double H { get { return Math.Max(1, ActualHeight - Tp - Bt); } } string Ink { get { return K % 2 == 0 ? Green : Blue; } }
     public Point Px(Point p) { return new Point(L + (p.X - X0) / (X1 - X0) * W, Tp + H - (p.Y - FanLow) / (FanHigh - FanLow) * H); }
@@ -168,7 +171,7 @@ static partial class GameMode {
       for (int v = FanLow; v <= FanHigh; v += 1000) { double y = Px(new Point(X0, v)).Y; d.DrawLine(grid, new Point(L, y), new Point(L + W, y)); FormattedText t = Say(v.ToString("N0", CultureInfo.InvariantCulture), Text3, 11.5); d.DrawText(t, new Point(L - 8 - t.Width, y - t.Height / 2)); }
       for (double c = X0; c <= X1; c += W < 300 ? 20 : 10) { double x = Px(new Point(c, FanLow)).X; d.DrawLine(grid, new Point(x, Tp), new Point(x, Tp + H)); FormattedText t = Say(c + "\u00B0C", Text3, 11.5); d.DrawText(t, new Point(x - t.Width / 2, Tp + H + 6)); }
       if (!double.IsNaN(Now)) { double x = Px(new Point(Math.Max(X0, Math.Min(X1, Now)), FanLow)).X; d.DrawLine(new Pen(B(Text2), 1) { DashStyle = new DashStyle(new double[] { 3, 3 }, 0) }, new Point(x, Tp), new Point(x, Tp + H)); FormattedText t = Say("now " + Math.Round(Now) + "\u00B0", Text2, 11.5); d.DrawText(t, new Point(x + 5 + t.Width > L + W ? x - 5 - t.Width : x + 5, Tp)); }
-      if (C == null) return; if (Stock) { double a = double.IsNaN(Lo) ? X1 : Math.Max(X0, Lo - 1), b = double.IsNaN(Lo) ? X1 : Math.Min(X1, Hi + 1); Line(d, true, X0, a); Line(d, false, a, b); Line(d, true, b, X1); return; }
+      if (C == null) return; if (Stock) { double from0 = X0; for (int i = 0; i < Seen.Count; i++) { double a = Math.Max(X0, Seen[i] - 1); int j = i; while (j + 1 < Seen.Count && Seen[j + 1] - Seen[j] <= 9) j++; double b = Math.Min(X1, Seen[j] + 1); i = j; if (b <= a) continue; Line(d, true, from0, a); Line(d, false, a, b); from0 = b; } Line(d, true, from0, X1); return; }
       Line(d, false, X0, X1); List<Point> p = C.P[K]; for (int i = 0; i < p.Count; i++) d.DrawEllipse(B(Ink), i == li && IsKeyboardFocused || pi == i ? new Pen(Brushes.White, 2) : null, Px(p[i]), 6, 6);
       if (pi >= 0) { Point q = p[pi]; FormattedText t = Say((int)q.X + "\u00B0C, " + q.Y.ToString("N0", CultureInfo.InvariantCulture) + " RPM", Text1, 13); Point at = Px(q); d.DrawText(t, new Point(Math.Max(L, Math.Min(L + W - t.Width, at.X - t.Width / 2)), at.Y > Tp + 34 ? at.Y - 28 : at.Y + 12)); }
     }
@@ -200,7 +203,7 @@ static partial class GameMode {
     for (int i = 0; i < 4; i++) { string[] f = four[i]; Button b = new Button { Style = (Style)look["Tile"], Content = Stack(3, T(f[1], 15, Text1, true), T(f[2], 12.5, Text2)) }; b.Click += delegate { if (pick.Use == f[0]) return; string old = pick.Use; try { pick.Use = f[0]; SavePick(pick); WatchLog("fans" + (battery ? " on battery" : "") + ": " + f[1]); } catch (Exception e) { pick.Use = old; Log(e); failed(e.Message); } paint(); }; tiles[i] = b; }
 
     // the curve
-    Curve cur = FindCurve(pick.Curve) ?? FindCurve("Medium"); OwnCurve own = null; CurveBox[] boxes = new CurveBox[4]; string[] sideOf = { "Processor", "Graphics" }; WrapPanel names = new WrapPanel(); TextBlock note = T("", 13, Text3); Action draw = delegate { foreach (CurveBox x in boxes) { x.C = x.Stock ? own.C : cur; x.InvalidateVisual(); } };
+    Curve cur = FindCurve(pick.Curve) ?? FindCurve("Medium"); OwnCurve own = null; CurveBox[] boxes = new CurveBox[4]; string[] sideOf = { "Processor", "Graphics" }; WrapPanel names = new WrapPanel(); TextBlock note = T("", 13, Text3); note.TextWrapping = TextWrapping.Wrap; Action draw = delegate { foreach (CurveBox x in boxes) { x.C = x.Stock ? own.C : cur; x.InvalidateVisual(); } };
     TextBox title = new TextBox { Style = (Style)look["Box"], Width = 190, MaxLength = 24 }; System.Windows.Automation.AutomationProperties.SetName(title, "Name for this curve"); Button drop = null; Action list = null;
     Action<Button, bool> chip = delegate(Button b, bool on) { b.MinHeight = 34; b.Margin = new Thickness(0, 0, 6, 6); b.Background = on ? B("#1F4A19") : Brushes.Transparent; b.BorderBrush = B(on ? Green : Edge); b.Foreground = B(on ? "#FFFFFF" : Text2); };
     Action<string> use = delegate(string name) { Curve x = FindCurve(name); if (x == null) return; pick.Curve = x.Name; SavePick(pick); cur = x; draw(); list(); };
@@ -216,8 +219,8 @@ static partial class GameMode {
     Func<int, UIElement> graph = delegate(int k) { StackPanel h = new StackPanel { Orientation = Orientation.Horizontal }; h.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Background = B(k % 2 == 0 ? Green : Blue), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center }); h.Children.Add(T("Fan " + (k % 2 + 1), 13.5, Text2)); return Stack(4, h, boxes[k]); };
     TextBlock head = T("Custom curve", 15.5, Text1, true); curveCard = Card(Stack(14, head, names, Adaptive(28, 560, Stack(12, T(sideOf[0], 14.5, Text1, true), graph(0), graph(1)), Stack(12, T(sideOf[1], 14.5, Text1, true), graph(2), graph(3))), note, saveRow));
     curveLook = delegate { bool stock = pick.Use == "system"; head.Text = stock ? "System curve" : "Custom curve"; names.Visibility = saveRow.Visibility = stock ? Visibility.Collapsed : Visibility.Visible; if (stock && own == null) own = SystemCurve();
-      foreach (CurveBox x in boxes) { x.Stock = stock; if (stock) { x.Lo = own.Lo[x.K / 2]; x.Hi = own.Hi[x.K / 2]; } System.Windows.Automation.AutomationProperties.SetName(x, sideOf[x.K / 2] + " temperature to fan " + (x.K % 2 + 1) + (stock ? ", the laptop's own curve" : ". Left and Right pick a point, Up and Down change its speed.")); }
-      if (stock) note.Text = double.IsNaN(own.Lo[0]) && double.IsNaN(own.Lo[1]) ? "An estimate for now. It is measured while the laptop runs its own curve." : "Solid lines were measured on this laptop. Dashed ones are an estimate until it has been that warm."; else list(); draw(); };
+      foreach (CurveBox x in boxes) { x.Stock = stock; if (stock) x.Seen = own.Seen[x.K / 2]; System.Windows.Automation.AutomationProperties.SetName(x, sideOf[x.K / 2] + " temperature to fan " + (x.K % 2 + 1) + (stock ? ", the laptop's own curve" : ". Left and Right pick a point, Up and Down change its speed.")); }
+      if (stock) note.Text = own.Seen[0].Count + own.Seen[1].Count == 0 ? "An estimate for now. It is measured while the laptop runs its own curve." : "Solid lines were measured on this laptop. Dashed ones are an estimate until it has been that warm."; if (stock) note.Text += own.Games ? " This is the curve of the Custom modes games use. In Balanced the laptop runs its fans slower." : " This is the curve of Balanced and Silent. In the Custom modes games use, the laptop runs its fans faster."; else list(); draw(); };
 
     // a speed for each fan
     DispatcherTimer later = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; later.Tick += delegate { later.Stop(); try { SavePick(pick); } catch (Exception e) { Log(e); failed(e.Message); } };
