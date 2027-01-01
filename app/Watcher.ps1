@@ -643,6 +643,13 @@ function Get-Levels {
   foreach ($k in 'CPU Boost', 'GPU Boost', 'Max Fan') { $r += if ($r[0] -eq 'Custom' -and $st -match "${k}:\s*(\w+)") { $Matches[1] } else { '' } }
   return $r -join '/'
 }
+# On battery Synapse can put Razer's own battery mode on (2027-01-01, opening its window did), which bhelper can't name: everything else is there, only the mode is
+# missing. Three reads in a row must say so. Only for noticing what Synapse did: it never counts as the mode that was picked.
+function Get-SynapseLevels {
+  $is = Get-Levels; if ($is -or (Test-OnAC)) { return $is }
+  for ($i = 0; $i -lt 2; $i++) { Start-Sleep -Milliseconds 300; $st = Invoke-Bh status 2>&1 | Out-String; if ($st -match 'Performance:\s*\w' -or $st -match 'error' -or $st -notmatch 'Max Fan:\s*\w') { return $null } }
+  return 'Battery///'
+}
 function Set-Levels([string]$levels) {
   $v = $levels -split '/'
   if ($v[0] -ne 'Custom') { Invoke-Bh set perf $v[0].ToLower() 2>&1 | Out-Null; return }
@@ -685,7 +692,7 @@ function Step-SynapseGuard([bool]$shown) {
   $script:synBusy = $false; $age = ((Get-Date) - $script:synGuard).TotalSeconds
   if (Test-SynapseStale) { Read-Synapse; $script:synLast = $null; $script:synFixes = 0; return }      # a new mode from here or from BladeTune: that one counts now
   if (-not $script:synWas) { if (((Get-Date) - $script:synApp).TotalSeconds -ge 20) { Read-Synapse }; if (-not $script:synWas -and $age -ge $SynapseSettle) { $script:synGuard = $null; $script:synShown = $shown }; return }      # nothing known yet (sign-in): wait until Synapse is done
-  $is = Get-Levels
+  $is = Get-SynapseLevels
   if ($age -ge $SynapseSettle -or ($age -ge $SynapseStart -and $shown)) {
     if (-not $is -and $age -lt $SynapseSettle + 20) { return }
     $script:synGuard = $null; $script:synShown = $shown -and ((Get-Date) - $script:synWin).TotalSeconds -ge 10; $what = if ($script:synApp -eq [datetime]::MinValue) { 'closed' } else { 'started' }
@@ -704,6 +711,19 @@ function Step-SynapseGuard([bool]$shown) {
   if (-not $script:synFixes) { $script:synFrom = $is }
   $script:synFixes++; $script:synLast = $null; [void](Set-SynapseBack)
 }
+# Since 2027-01-01: also put the mode back when Synapse turns Razer's battery mode on by itself, with its window closed. Looks every 30 s on battery.
+# Seen while its window was open and its first 45 s were over = picked there: that stays. After 3 times in 5 minutes it stays too.
+function Step-SynapseBattery([bool]$shown) {
+  if (Test-OnAC) { $script:synBat = ''; return }
+  if (((Get-Date) - $script:synBatAt).TotalSeconds -lt $(if ($shown) { 4 } else { 30 })) { return }; $script:synBatAt = Get-Date
+  if ((Get-SynapseLevels) -ne 'Battery///') { $script:synBat = ''; return }
+  if ($shown) { $script:synBat = 'picked'; return }
+  if ($script:synBat -or -not $script:synWas -or (Test-Path $hold)) { return }
+  $script:synBatBack = @($script:synBatBack | Where-Object { ((Get-Date) - $_).TotalMinutes -lt 5 })
+  if ($script:synBatBack.Count -ge 3) { $script:synBat = 'left'; Write-Log "  PROBLEM: Razer's battery mode came back 3 times in 5 minutes, leaving it"; return }
+  $script:synBatBack += Get-Date; $now = Set-SynapseBack
+  if ($now -eq $script:synWas) { Write-Log "Synapse turned Razer's battery mode on by itself: $($script:synWas) put back" } else { Write-Log "  PROBLEM: Synapse turned Razer's battery mode on by itself. Putting $($script:synWas) back did not work, it is $now" }
+}
 function Step-Synapse {
   $shown = [BladeTuneWatcher.Shell]::Shown($SynapseTitle); $app = Get-SynapseStart
   if (-not $shown) { $script:synWin = $null } elseif (-not $script:synWin) { $script:synWin = Get-Date }
@@ -712,6 +732,7 @@ function Step-Synapse {
   $script:synBusy = $false
   if (Test-SynapseStale) { Read-Synapse; if (-not $shown) { $script:synShown = $false; return } }
   if (-not $shown) {
+    Step-SynapseBattery $false
     if ($script:synShown -or $script:synPend -or ((-not $script:active -or -not $script:synWas) -and ((Get-Date) - $script:synRead).TotalSeconds -ge 30)) { Step-SynapsePick }
     $script:synShown = $false; return
   }
@@ -720,9 +741,9 @@ function Step-Synapse {
     $script:synShown = $true; $script:synUntil = (Get-Date).AddSeconds($SynapseSeconds); $script:synTries = 0
     if ($script:synPend -and ((Get-Date) - $script:synPendAt).TotalSeconds -ge 4) { $script:synWas = $script:synPend }; $script:synPend = $null      # picked in Synapse just before its window was closed
   }
-  if ((Get-Date) -gt $script:synUntil) { if ($script:synPend -or ((Get-Date) - $script:synRead).TotalSeconds -ge 4) { Step-SynapsePick }; return }
+  if ((Get-Date) -gt $script:synUntil) { Step-SynapseBattery $true; if ($script:synPend -or ((Get-Date) - $script:synRead).TotalSeconds -ge 4) { Step-SynapsePick }; return }
   if (-not $script:synWas) { Read-Synapse; return }
-  $is = Get-Levels; $was = $script:synWas; if (-not $is -or $is -eq $was) { return }
+  $is = Get-SynapseLevels; $was = $script:synWas; if (-not $is -or $is -eq $was) { return }
   if (Test-Path $hold) { $script:synUntil = [datetime]::MinValue; Write-Log "Synapse opened and changed the mode: $was -> $is. ON HOLD, leaving it"; return }
   $script:synTries++; $now = Set-SynapseBack
   if ($now -eq $was) {
@@ -992,7 +1013,7 @@ $usedList = $null      # the list's timestamp when the mode was applied
 $newName = $null; $newCount = 0   # a different game seen while a game runs (see below)
 $lastSeen = [datetime]::MinValue
 $usedLift = ''        # the extra levels in use (see Get-Lift)
-$sets = 0; $synSets = 0; $synWas = $null; $synRead = (Get-Date).AddSeconds(-25); $synUntil = [datetime]::MinValue; $synShown = [BladeTuneWatcher.Shell]::Shown($SynapseTitle)   # see Step-Synapse
+$synBat = ''; $synBatAt = [datetime]::MinValue; $synBatBack = @(); $sets = 0; $synSets = 0; $synWas = $null; $synRead = (Get-Date).AddSeconds(-25); $synUntil = [datetime]::MinValue; $synShown = [BladeTuneWatcher.Shell]::Shown($SynapseTitle)   # see Step-Synapse
 $newSignIn = Test-NewSignIn; if ($newSignIn) { $leftover = ''; $workLeft = $null }; $startedAt = Get-Date; $startLeft = $StartChecks; $startHand = $false; $plugCheck = $false; $synWin = $null; $workHand = $null; $synApp = Get-SynapseStart; $synGuard = $null; $synBusy = $false; $synPend = $null; $synPendAt = $null; $synLast = $null; $synFixes = 0; $synFrom = ''; $synTries = 0
 if (((Get-Date) - $synApp).TotalSeconds -lt $SynapseSettle) { Start-SynapseGuard }   # both start at sign-in
 $workOn = $null        # the extra levels for heavy work in use (see Step-Work)
